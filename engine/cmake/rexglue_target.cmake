@@ -122,6 +122,9 @@ function (rexglue_cpu_flags out_var)
   rexglue_uses_lld(use_lld)
   if (use_lld)
     list(APPEND flags -mcmodel=medium)
+  elseif (ANDROID)
+    # Any 64-bit device of the last years. No contraction, as on x86-64 without FMA.
+    list(APPEND flags -march=armv8.2-a -mtune=oryon-1 -ffp-contract=off)
   elseif (
     UNIX
     AND NOT APPLE
@@ -187,6 +190,11 @@ endfunction ()
 # allocated in one binary can be freed in another. Static libraries are skipped because they link
 # into a binary that has the forwarders.
 function (rexglue_link_host_allocator target_name)
+  # Bionic resolves operator new per library, so libc++_shared.so would keep its own and free
+  # blocks of this allocator with the system one.
+  if (ANDROID)
+    return()
+  endif ()
   get_target_property(target_type ${target_name} TYPE)
   if (target_type STREQUAL "EXECUTABLE"
       OR target_type STREQUAL "SHARED_LIBRARY"

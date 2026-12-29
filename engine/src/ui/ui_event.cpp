@@ -225,6 +225,19 @@ void UISystem::State::OnEvent(ui::UIEvent& event) {
       RefreshCapture();
       break;
     }
+#if REX_PLATFORM_ANDROID
+    // The window is gone until the app is back, so nothing may be presented to it.
+    case Type::kMinimized:
+      if (resize_handler) {
+        resize_handler(0, 0);
+      }
+      break;
+    case Type::kRestored:
+      if (resize_handler) {
+        resize_handler(window_width, window_height);
+      }
+      break;
+#endif
     case Type::kClose:
       RequestClose();
       break;

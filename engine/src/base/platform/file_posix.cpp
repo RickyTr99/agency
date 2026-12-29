@@ -41,6 +41,12 @@ std::filesystem::path GetExecutablePath() {
   return ec ? std::filesystem::path(path) : canonical;
 #else
   std::error_code ec;
+#if REX_PLATFORM_ANDROID
+  // /proc/self/exe is app_process64. The Java side unpacks the program's files here.
+  if (const char* data_dir = std::getenv("REX_ANDROID_DATA_DIR")) {
+    return std::filesystem::path(data_dir) / "app";
+  }
+#endif
   std::filesystem::path path = std::filesystem::read_symlink("/proc/self/exe", ec);
   return ec ? std::filesystem::path() : path;
 #endif

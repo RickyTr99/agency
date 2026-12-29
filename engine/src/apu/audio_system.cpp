@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -25,6 +26,7 @@ using Clock = std::chrono::steady_clock;
 constexpr auto kPeriod = std::chrono::nanoseconds(1'000'000'000LL * rex::apu::kAudioChannelSamples /
                                                   rex::apu::kAudioSampleRate);
 constexpr u32 kReopenPeriods = 188;
+constexpr u32 kLevelPeriods = 938;  // 5 s
 constexpr auto kDeviceWatch = std::chrono::milliseconds(20);
 
 struct QueuedFrame {
@@ -80,6 +82,11 @@ struct AudioSystem::State {
   u64 latency_sum_us = 0;
   u64 latency_count = 0;
   Clock::time_point latency_window = Clock::now();
+
+  // The level line in the log, to tell a silent title from a broken output.
+  std::array<f32, rex::apu::kAudioFrameChannels> level_peak{};
+  u32 level_periods = 0;
+  u64 level_underruns = 0;
 };
 
 rex::apu::AudioSettings::AudioSettings() : SettingOwner("apu") {}
@@ -235,6 +242,22 @@ Result<void> AudioSystem::Start(rex::apu::IAudioDriver* device) {
       for (u32 k = 0; k < rex::apu::kAudioFrameSamples; ++k) {
         s.planar[k] += taken[i].samples[k];
       }
+    }
+
+    for (u32 k = 0; k < rex::apu::kAudioFrameSamples; ++k) {
+      f32& peak = s.level_peak[k / rex::apu::kAudioChannelSamples];
+      peak = std::max(peak, std::abs(s.planar[k]));
+    }
+    if (++s.level_periods == kLevelPeriods) {
+      const u64 underruns = s.underruns.load();
+      const auto& peak = s.level_peak;
+      REXAPU_INFO("Audio level: L {:.4f} R {:.4f} C {:.4f} LFE {:.4f} SL {:.4f} SR {:.4f}, "
+                  "{} underruns in {} periods",
+                  peak[0], peak[1], peak[2], peak[3], peak[4], peak[5],
+                  underruns - s.level_underruns, s.level_periods);
+      s.level_peak = {};
+      s.level_periods = 0;
+      s.level_underruns = underruns;
     }
 
     const bool muted =

@@ -272,7 +272,9 @@ configure_file(
 )
 
 # Output directories (multi-config appends /<Config>/ automatically)
-set(REX_OUTPUT_DIR "${REXGLUE_ROOT}/out/${REX_PLATFORM}")
+if (NOT DEFINED REX_OUTPUT_DIR)
+  set(REX_OUTPUT_DIR "${REXGLUE_ROOT}/out/${REX_PLATFORM}")
+endif ()
 if (REXGLUE_ENABLE_TSAN)
   string(APPEND REX_OUTPUT_DIR "-tsan")
 endif ()

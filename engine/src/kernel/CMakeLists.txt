@@ -3,6 +3,11 @@ add_library(rexkernel SHARED module_entry.cpp $<TARGET_OBJECTS:rexkernel-objects
 add_library(rex::kernel ALIAS rexkernel)
 rex_target_headers(rexkernel DIRS kernel)
 rexglue_link_host_allocator(rexkernel)
+if (ANDROID)
+  # The game is a shared library here, so a game hook named like a kernel export (__imp__VdSwap)
+  # would replace the original inside the export table too.
+  target_link_options(rexkernel PRIVATE -Wl,-Bsymbolic-functions)
+endif ()
 
 foreach (kernel_target rexkernel-objects rexkernel)
   set_target_properties(

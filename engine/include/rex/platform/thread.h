@@ -307,7 +307,9 @@ std::jthread Spawn(std::string_view name, F&& fn) {
 #if REX_PLATFORM_MAC && !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE 700
 #endif
+#if !REX_PLATFORM_ANDROID
 #include <ucontext.h>
+#endif
 #include <cstdint>
 #include <vector>
 #endif
@@ -351,7 +353,20 @@ struct REX_API Fiber {
   void* handle_ = nullptr;
   bool is_thread_fiber_ = false;
 #elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+#if REX_PLATFORM_ANDROID
+  // Android has no makecontext, fiber_android_arm64.S saves this layout.
+  struct Context {
+    u64 x[12];  // x19 to x30
+    u64 sp;
+    u64 fpcr;
+    u64 fpsr;
+    u64 reserved;
+    u64 d[8];  // d8 to d15
+  };
+  Context context_{};
+#else
   ucontext_t context_{};
+#endif
   std::vector<u8> stack_;
   void (*entry_)(void*) = nullptr;
   void* arg_ = nullptr;

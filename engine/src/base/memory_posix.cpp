@@ -50,6 +50,7 @@
 static_assert(sizeof(off_t) == 8);
 
 #if REX_PLATFORM_ANDROID
+#include <android/api-level.h>
 #include <string.h>
 
 #include <dlfcn.h>
@@ -62,6 +63,7 @@ static_assert(sizeof(off_t) == 8);
 namespace rex {
 namespace memory {
 
+#if !REX_PLATFORM_ANDROID
 /** Builds a shm_open name from a path, hashing long names on macOS (31 character limit). */
 static std::string BuildSHMName(const std::filesystem::path& path) {
   std::string name = path.string();
@@ -83,6 +85,7 @@ static std::string BuildSHMName(const std::filesystem::path& path) {
 #endif
   return name;
 }
+#endif
 
 #if REX_PLATFORM_ANDROID
 static void* libandroid_;
@@ -90,7 +93,7 @@ static void* libandroid_;
 static int (*android_ASharedMemory_create_)(const char* name, size_t size);
 
 void AndroidInitialize() {
-  if (rex::GetAndroidAPILevel() >= 26) {
+  if (android_get_device_api_level() >= 26) {
     libandroid_ = dlopen("libandroid.so", RTLD_NOW);
     REX_ASSERT(libandroid_ != nullptr);
     if (libandroid_) {
@@ -339,7 +342,8 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
 }
 
 FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, size_t length,
-                                          PageAccess access, [[maybe_unused]] bool commit,
+                                          [[maybe_unused]] PageAccess access,
+                                          [[maybe_unused]] bool commit,
                                           [[maybe_unused]] bool unlink_name_after_open) {
 #if REX_PLATFORM_ANDROID
   if (android_ASharedMemory_create_) {
@@ -433,7 +437,8 @@ void RemoveStaleFileMappings([[maybe_unused]] std::string_view prefix) {
 #endif
 }
 
-void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
+void CloseFileMappingHandle(FileMappingHandle handle,
+                            [[maybe_unused]] const std::filesystem::path& path) {
   close(handle);
 #if !REX_PLATFORM_ANDROID
   auto full_path = BuildSHMName(path);

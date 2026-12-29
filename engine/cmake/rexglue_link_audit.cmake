@@ -306,7 +306,9 @@ function (rexglue_audit_host_allocator)
   endif ()
 endfunction ()
 
-rexglue_audit_host_allocator()
+if (NOT ANDROID)
+  rexglue_audit_host_allocator()
+endif ()
 
 # Lists every target that a target links or takes objects from, through the targets in between.
 function (_rexglue_link_closure target_name out_var)

@@ -270,6 +270,20 @@ struct SDL3UIDriver::State {
     }
   }
 
+#if REX_PLATFORM_ANDROID
+  /**
+   * SDL holds this thread in the background before SDL_EVENT_WINDOW_MINIMIZED leaves the queue, so
+   * the listener is told while SDL still sends the events.
+   */
+  static bool SDLCALL OnBackground(void* state, SDL_Event* event) {
+    if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+      UIEvent e(UIEvent::Type::kMinimized);
+      static_cast<State*>(state)->Deliver(e);
+    }
+    return true;
+  }
+#endif
+
   void HandleWindowEvent(const SDL_Event& event) {
     switch (event.type) {
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
@@ -476,6 +490,8 @@ Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
   s.main_thread = std::this_thread::get_id();
   REX_TRY_VOID(context.GetSettingsRegistry().Register(*this));
   SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+  // SDL wakes up on its own poll sentinel, so a wait would spin a whole core.
+  SDL_SetHint(SDL_HINT_POLL_SENTINEL, "0");
   std::string driver = video_driver.Get();
 #if REX_PLATFORM_MAC
   if (driver.empty()) {
@@ -501,6 +517,9 @@ Result<void> SDL3UIDriver::Initialize(IDriverContext& context) {
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
   rex::platform::SetRunInfo("sdl_video_driver", in_use ? in_use : "unknown");
 #endif
+#if REX_PLATFORM_ANDROID
+  SDL_AddEventWatch(State::OnBackground, &s);
+#endif
   s.wakeup_event = SDL_RegisterEvents(1);
   if (s.wakeup_event == 0) {
     Shutdown();
@@ -520,6 +539,9 @@ void SDL3UIDriver::Shutdown() {
     }
   }
   if (s.video_started) {
+#if REX_PLATFORM_ANDROID
+    SDL_RemoveEventWatch(State::OnBackground, &s);
+#endif
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
     s.video_started = false;
   }
@@ -772,6 +794,12 @@ Result<NativeWindow> SDL3UIDriver::GetNativeWindow() const {
   if (void* hwnd = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)) {
     result.type = NativeWindow::Type::kWin32;
     result.window = hwnd;
+    return result;
+  }
+  if (void* android_window =
+          SDL_GetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr)) {
+    result.type = NativeWindow::Type::kAndroid;
+    result.window = android_window;
     return result;
   }
   if (void* ns = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr)) {

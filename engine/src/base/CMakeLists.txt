@@ -135,6 +135,11 @@ elseif (UNIX)
   else ()
     target_sources(rexbase PRIVATE platform/locale_posix.cpp)
   endif ()
+  if (ANDROID)
+    enable_language(ASM)
+    target_sources(rexbase PRIVATE fiber_android.cpp fiber_android_arm64.S)
+    target_link_libraries(rexbase PRIVATE android log)
+  endif ()
   # These define _XOPEN_SOURCE before any system header, which a precompiled header would precede.
   set_source_files_properties(
     exception_handler_posix.cpp fiber_posix.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON
@@ -166,7 +171,7 @@ target_include_directories(
 
 if (APPLE)
   target_link_libraries(rexbase PRIVATE pthread)
-elseif (UNIX)
+elseif (UNIX AND NOT ANDROID)
   target_link_libraries(rexbase PRIVATE pthread rt dl)
 endif ()
 

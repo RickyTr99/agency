@@ -485,7 +485,18 @@ Result<void> App::Init(const CLIArgList& args) {
       kernel_control->SetControls(private_factory);
     }
     state.ui_control->SetCloseHandler([] { rex::app::RequestShutdown(0); });
-    state.ui_control->SetResizeHandler([graphics = state.graphics_control](u32 width, u32 height) {
+    state.ui_control->SetResizeHandler([graphics = state.graphics_control,
+                                        ui = state.ui](u32 width, u32 height) {
+#if REX_PLATFORM_ANDROID
+      // Android destroys the window in the background and makes another one on the way back.
+      if (width && height) {
+        if (auto window = ui->GetNativeWindow(); window && window->window) {
+          graphics->OnWindowReplaced(*window);
+        }
+      }
+#else
+      (void)ui;
+#endif
       graphics->OnSurfaceResized(width, height);
     });
     state.graphics_control->SetUIPump([ui = state.ui_control](std::chrono::milliseconds timeout) {
