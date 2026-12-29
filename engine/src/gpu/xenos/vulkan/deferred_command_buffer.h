@@ -11,6 +11,9 @@
 
 #pragma once
 
+#include <utility>
+#include <vector>
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -31,6 +34,19 @@ class DeferredCommandBuffer {
                         size_t initial_size_bytes = size_t{1024} * 1024);
 
   void Reset();
+
+  /**
+   * Marks the place, outside any render pass, for work found necessary only while the following
+   * render pass is being recorded. A tile based GPU stores and reloads the whole render target when
+   * a pass is interrupted, so such work goes here instead of ending the pass.
+   *
+   * @return The index for the PrePass functions, valid until Reset.
+   */
+  u32 CmdPrePass();
+  /** Copies in the pre-pass work are ordered after and before all stage_mask accesses. */
+  void PrePassCopyBuffer(u32 pre_pass, VkBuffer source, VkBuffer dest, const VkBufferCopy& region,
+                         VkPipelineStageFlags stage_mask, VkAccessFlags access_mask);
+  void PrePassResetQuery(u32 pre_pass, VkQueryPool query_pool, u32 query);
   void Execute(VkCommandBuffer command_buffer);
 
   // render_pass_begin->pNext must be null.
@@ -133,6 +149,8 @@ class DeferredCommandBuffer {
     u8* args_ptr =
         reinterpret_cast<u8*>(WriteCommand(Command::kVkClearAttachments, arguments_size));
     auto& args = *reinterpret_cast<ArgsVkClearAttachments*>(args_ptr);
+    // The rectangles are not known yet.
+    AddToRenderArea(kUnknownArea);
     args.attachment_count = attachment_count;
     args.rect_count = rect_count;
     attachments_out = reinterpret_cast<VkClearAttachment*>(args_ptr + attachments_offset);
@@ -142,9 +160,14 @@ class DeferredCommandBuffer {
                              u32 rect_count, const VkClearRect* rects) {
     VkClearAttachment* attachments_arg;
     VkClearRect* rects_arg;
+    const VkRect2D area_before = render_area_;
     CmdVkClearAttachmentsEmplace(attachment_count, attachments_arg, rect_count, rects_arg);
     std::memcpy(attachments_arg, attachments, sizeof(VkClearAttachment) * attachment_count);
     std::memcpy(rects_arg, rects, sizeof(VkClearRect) * rect_count);
+    render_area_ = area_before;
+    for (u32 i = 0; i < rect_count; ++i) {
+      AddToRenderArea(rects[i].rect);
+    }
   }
 
   VkImageSubresourceRange* CmdVkClearColorImageEmplace(VkImage image, VkImageLayout image_layout,
@@ -214,6 +237,16 @@ class DeferredCommandBuffer {
         regions, sizeof(VkBufferImageCopy) * region_count);
   }
 
+  void CmdVkCopyImageToBuffer(VkImage src_image, VkImageLayout src_image_layout, VkBuffer dst_buffer,
+                              const VkBufferImageCopy& region) {
+    auto& args = *reinterpret_cast<ArgsVkCopyImageToBuffer*>(
+        WriteCommand(Command::kVkCopyImageToBuffer, sizeof(ArgsVkCopyImageToBuffer)));
+    args.src_image = src_image;
+    args.src_image_layout = src_image_layout;
+    args.dst_buffer = dst_buffer;
+    args.region = region;
+  }
+
   VkImageCopy* CmdVkCopyImageEmplace(VkImage src_image, VkImageLayout src_image_layout,
                                      VkImage dst_image, VkImageLayout dst_image_layout,
                                      u32 region_count) {
@@ -253,6 +286,7 @@ class DeferredCommandBuffer {
 
   void CmdVkDraw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance) {
     auto& args = *reinterpret_cast<ArgsVkDraw*>(WriteCommand(Command::kVkDraw, sizeof(ArgsVkDraw)));
+    AddToRenderArea(scissor_);
     args.vertex_count = vertex_count;
     args.instance_count = instance_count;
     args.first_vertex = first_vertex;
@@ -263,6 +297,7 @@ class DeferredCommandBuffer {
                         u32 first_instance) {
     auto& args = *reinterpret_cast<ArgsVkDrawIndexed*>(
         WriteCommand(Command::kVkDrawIndexed, sizeof(ArgsVkDrawIndexed)));
+    AddToRenderArea(scissor_);
     args.index_count = index_count;
     args.instance_count = instance_count;
     args.first_index = first_index;
@@ -281,7 +316,12 @@ class DeferredCommandBuffer {
 
   // Requires VK_KHR_dynamic_rendering or Vulkan 1.3.
   void CmdVkBeginRendering(const VkRenderingInfo* rendering_info);
-  void CmdVkEndRendering() { WriteCommand(Command::kVkEndRendering, 0); }
+  /**
+   * Shrinks the render area to what the pass may have changed, or drops an empty pass, since a tile
+   * based GPU loads and stores all of the area. Guest render targets are much taller than the part
+   * a title draws to.
+   */
+  void CmdVkEndRendering();
 
   void CmdVkResetQueryPool(VkQueryPool query_pool, u32 first_query, u32 query_count) {
     auto& args = *reinterpret_cast<ArgsVkResetQueryPool*>(
@@ -332,6 +372,9 @@ class DeferredCommandBuffer {
     u8* args_ptr = reinterpret_cast<u8*>(
         WriteCommand(Command::kVkSetScissor, header_size + sizeof(VkRect2D) * scissor_count));
     auto& args = *reinterpret_cast<ArgsVkSetScissor*>(args_ptr);
+    if (!first_scissor && scissor_count) {
+      scissor_ = scissors[0];
+    }
     args.first_scissor = first_scissor;
     args.scissor_count = scissor_count;
     std::memcpy(args_ptr + header_size, scissors, sizeof(VkRect2D) * scissor_count);
@@ -369,7 +412,20 @@ class DeferredCommandBuffer {
   }
 
  private:
+  struct PrePassWork {
+    struct Copy {
+      VkBuffer source;
+      VkBuffer dest;
+      VkBufferCopy region;
+    };
+    std::vector<Copy> copies;
+    VkPipelineStageFlags stage_mask = 0;
+    VkAccessFlags access_mask = 0;
+    std::vector<std::pair<VkQueryPool, u32>> query_resets;
+  };
+
   enum class Command : u8 {
+    kPrePass,
     kVkBeginRenderPass,
     kVkBeginQuery,
     kVkBindDescriptorSets,
@@ -380,6 +436,7 @@ class DeferredCommandBuffer {
     kVkClearColorImage,
     kVkCopyBuffer,
     kVkCopyBufferToImage,
+    kVkCopyImageToBuffer,
     kVkCopyImage,
     kVkCopyQueryPoolResults,
     kVkDispatch,
@@ -485,6 +542,13 @@ class DeferredCommandBuffer {
     u32 region_count;
     // Followed by aligned VkBufferCopy[].
     static_assert(alignof(VkBufferCopy) <= alignof(uintmax_t));
+  };
+
+  struct ArgsVkCopyImageToBuffer {
+    VkImage src_image;
+    VkImageLayout src_image_layout;
+    VkBuffer dst_buffer;
+    VkBufferImageCopy region;
   };
 
   struct ArgsVkCopyBufferToImage {
@@ -601,6 +665,18 @@ class DeferredCommandBuffer {
   void* WriteCommand(Command command, size_t arguments_size_bytes);
 
   const VulkanCommandProcessor& command_processor_;
+
+  static constexpr VkRect2D kUnknownArea = {{0, 0}, {UINT16_MAX, UINT16_MAX}};
+  void AddToRenderArea(const VkRect2D& rect);
+  /** The last scissor recorded. */
+  VkRect2D scissor_ = kUnknownArea;
+  /** Bounds of the draws and clears since CmdVkBeginRendering, with a zero width when none. */
+  VkRect2D render_area_ = {};
+  size_t rendering_args_offset_ = 0;
+
+  /** Only the first pre_pass_count_ are in use, the rest keep their allocations. */
+  std::vector<PrePassWork> pre_pass_work_;
+  u32 pre_pass_count_ = 0;
 
   /** uintmax_t elements give uint64_t and pointer alignment to all structures. */
   Stream command_stream_;

@@ -76,6 +76,7 @@ class REX_GPU_XENOS_API XenosGraphicsDriverBase : public IXenosGraphicsDriver,
   void DetachTitle() override;
 
   FrameStatus WaitForFrame(u32 timeout_ms) override;
+  void ReplaceWindow(const NativeWindow& window) override;
   void ResizeSurface(u32 width, u32 height) override;
   [[nodiscard]] bool BeginPresent() override;
   void EndPresent() override;

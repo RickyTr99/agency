@@ -59,6 +59,9 @@ class REX_GPU_XENOS_API XenosPresentation final : public IPresentationHost, publ
    */
   void Resize(u32 width, u32 height);
 
+  /** Disconnects the presenter from the window. ConnectToWindow connects it to the new one. */
+  void ReplaceWindow(const NativeWindow& window);
+
   /**
    * Connects the presenter to the window once.
    *

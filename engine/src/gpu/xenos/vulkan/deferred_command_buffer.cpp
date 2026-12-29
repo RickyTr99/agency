@@ -29,6 +29,64 @@ DeferredCommandBuffer::DeferredCommandBuffer(const VulkanCommandProcessor& comma
 
 void DeferredCommandBuffer::Reset() {
   command_stream_.Clear();
+  pre_pass_count_ = 0;
+  scissor_ = kUnknownArea;
+}
+
+void DeferredCommandBuffer::AddToRenderArea(const VkRect2D& rect) {
+  if (!rect.extent.width || !rect.extent.height) {
+    return;
+  }
+  if (!render_area_.extent.width) {
+    render_area_ = rect;
+    return;
+  }
+  const i32 left = std::min(render_area_.offset.x, rect.offset.x);
+  const i32 top = std::min(render_area_.offset.y, rect.offset.y);
+  const i32 right = std::max(render_area_.offset.x + static_cast<i32>(render_area_.extent.width),
+                             rect.offset.x + static_cast<i32>(rect.extent.width));
+  const i32 bottom = std::max(render_area_.offset.y + static_cast<i32>(render_area_.extent.height),
+                              rect.offset.y + static_cast<i32>(rect.extent.height));
+  render_area_ = {{left, top}, {static_cast<u32>(right - left), static_cast<u32>(bottom - top)}};
+}
+
+void DeferredCommandBuffer::CmdVkEndRendering() {
+  WriteCommand(Command::kVkEndRendering, 0);
+  auto& args = *reinterpret_cast<ArgsVkBeginRendering*>(command_stream_.Data() +
+                                                        rendering_args_offset_);
+  // The scissor and clears are inside the full area, except for kUnknownArea.
+  const i32 left = std::clamp(render_area_.offset.x, 0, static_cast<i32>(args.render_area.extent.width));
+  const i32 top = std::clamp(render_area_.offset.y, 0, static_cast<i32>(args.render_area.extent.height));
+  args.render_area.extent.width =
+      std::min(render_area_.extent.width, args.render_area.extent.width - left);
+  args.render_area.extent.height =
+      std::min(render_area_.extent.height, args.render_area.extent.height - top);
+  args.render_area.offset = {left, top};
+}
+
+u32 DeferredCommandBuffer::CmdPrePass() {
+  const u32 index = pre_pass_count_++;
+  if (index == pre_pass_work_.size()) {
+    pre_pass_work_.emplace_back();
+  }
+  pre_pass_work_[index].copies.clear();
+  pre_pass_work_[index].query_resets.clear();
+  *reinterpret_cast<u32*>(WriteCommand(Command::kPrePass, sizeof(u32))) = index;
+  return index;
+}
+
+void DeferredCommandBuffer::PrePassCopyBuffer(u32 pre_pass, VkBuffer source, VkBuffer dest,
+                                              const VkBufferCopy& region,
+                                              VkPipelineStageFlags stage_mask,
+                                              VkAccessFlags access_mask) {
+  PrePassWork& work = pre_pass_work_[pre_pass];
+  work.copies.push_back({source, dest, region});
+  work.stage_mask = stage_mask;
+  work.access_mask = access_mask;
+}
+
+void DeferredCommandBuffer::PrePassResetQuery(u32 pre_pass, VkQueryPool query_pool, u32 query) {
+  pre_pass_work_[pre_pass].query_resets.emplace_back(query_pool, query);
 }
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
@@ -36,6 +94,7 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
 
   const gpu::vulkan::VulkanDevice::Functions& dfn =
       command_processor_.GetVulkanDevice()->GetFunctions();
+  bool rendering_skipped = false;
   const uintmax_t* stream = command_stream_.Data();
   size_t stream_remaining = command_stream_.Size();
   while (stream_remaining) {
@@ -44,6 +103,28 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
     stream_remaining -= kCommandHeaderSizeElements;
 
     switch (header.command) {
+      case Command::kPrePass: {
+        const PrePassWork& work = pre_pass_work_[*reinterpret_cast<const u32*>(stream)];
+        for (const auto& [query_pool, query] : work.query_resets) {
+          dfn.vkCmdResetQueryPool(command_buffer, query_pool, query, 1);
+        }
+        if (work.copies.empty()) {
+          break;
+        }
+        VkMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        dfn.vkCmdPipelineBarrier(command_buffer, work.stage_mask, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                 1, &barrier, 0, nullptr, 0, nullptr);
+        for (const PrePassWork::Copy& copy : work.copies) {
+          dfn.vkCmdCopyBuffer(command_buffer, copy.source, copy.dest, 1, &copy.region);
+        }
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = work.access_mask;
+        dfn.vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT, work.stage_mask, 0,
+                                 1, &barrier, 0, nullptr, 0, nullptr);
+      } break;
+
       case Command::kVkBeginRenderPass: {
         auto& args = *reinterpret_cast<const ArgsVkBeginRenderPass*>(stream);
         size_t offset_bytes = sizeof(ArgsVkBeginRenderPass);
@@ -143,6 +224,12 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                 rex::RoundUpPow2(sizeof(ArgsVkCopyBuffer), alignof(VkBufferCopy))));
       } break;
 
+      case Command::kVkCopyImageToBuffer: {
+        auto& args = *reinterpret_cast<const ArgsVkCopyImageToBuffer*>(stream);
+        dfn.vkCmdCopyImageToBuffer(command_buffer, args.src_image, args.src_image_layout, args.dst_buffer, 1,
+                                   &args.region);
+      } break;
+
       case Command::kVkCopyBufferToImage: {
         auto& args = *reinterpret_cast<const ArgsVkCopyBufferToImage*>(stream);
         dfn.vkCmdCopyBufferToImage(
@@ -198,6 +285,10 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
 
       case Command::kVkBeginRendering: {
         auto& args = *reinterpret_cast<const ArgsVkBeginRendering*>(stream);
+        rendering_skipped = !args.render_area.extent.width || !args.render_area.extent.height;
+        if (rendering_skipped) {
+          break;
+        }
         size_t offset_bytes =
             rex::RoundUpPow2(sizeof(ArgsVkBeginRendering), alignof(VkRenderingAttachmentInfo));
         const VkRenderingAttachmentInfo* color_attachments =
@@ -230,6 +321,9 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
       } break;
 
       case Command::kVkEndRendering:
+        if (rendering_skipped) {
+          break;
+        }
         dfn.vkCmdEndRendering(command_buffer);
         break;
 
@@ -395,6 +489,10 @@ void DeferredCommandBuffer::CmdVkBeginRendering(const VkRenderingInfo* rendering
 
   u8* args_ptr = reinterpret_cast<u8*>(WriteCommand(Command::kVkBeginRendering, arguments_size));
   auto& args = *reinterpret_cast<ArgsVkBeginRendering*>(args_ptr);
+  REX_ASSERT(!rendering_info->renderArea.offset.x && !rendering_info->renderArea.offset.y);
+  rendering_args_offset_ =
+      static_cast<size_t>(reinterpret_cast<uintmax_t*>(args_ptr) - command_stream_.Data());
+  render_area_ = {};
   args.flags = rendering_info->flags;
   args.render_area = rendering_info->renderArea;
   args.layer_count = rendering_info->layerCount;

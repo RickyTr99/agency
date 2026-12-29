@@ -50,6 +50,7 @@ class VulkanTextureCache final : public TextureCache {
       xenos::AnisoFilter aniso_filter : 3;
       u32 mip_min_level : 4;
       u32 mip_base_map : 1; /**< True when fetching is limited to mip_min_level. */
+      i32 lod_bias : 9;     /**< In 1/16. Only for the native renderer: translated shaders add the bias themselves. */
     };
 
     SamplerParameters() : value(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(value)); }

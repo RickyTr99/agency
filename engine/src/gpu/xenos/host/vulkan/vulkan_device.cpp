@@ -583,6 +583,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   REX_VK_LIMIT(maxFragmentInputComponents)
   REX_VK_LIMIT(maxFragmentCombinedOutputResources)
   REX_VK_LIMIT(maxSamplerAnisotropy)
+  REX_VK_LIMIT(maxSamplerLodBias)
   REX_VK_LIMIT(maxViewportDimensions[0])
   REX_VK_LIMIT(maxViewportDimensions[1])
   REX_VK_LIMIT(minUniformBufferOffsetAlignment)

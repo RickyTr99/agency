@@ -98,6 +98,10 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
 
   void OnGuestFrameEnd(bool enabled, bool skip_unchanged);
 
+  /** Byte swap of the uploaded data, for buffers the host reads as little endian. */
+  enum class UploadSwap : u8 { kNone, k8In16, k8In32 };
+  void SetUploadSwap(UploadSwap swap) { upload_swap_ = swap; }
+
   /**
    * Marks the range as modified by the CPU and invalidates GPU written pages inside it. Unless
    * exact_range or exact write invalidation is set, the range widens to the nearest GPU written
@@ -188,6 +192,9 @@ class REX_GPU_XENOS_API SharedMemory : public rex::NonCopyable, public IPhysical
   void CopyPagesForUpload(u32 page_first, u32 page_count, const u8* source, u8* dest);
 
  private:
+  void CopyForUpload(u8* dest, const u8* source, size_t size) const;
+
+  UploadSwap upload_swap_ = UploadSwap::kNone;
   IPhysicalMemory& physical_memory_;
   IPhysicalWriteWatch& write_watch_;
 

@@ -18,6 +18,7 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -316,6 +317,8 @@ class REX_GPU_XENOS_API CommandProcessor : public rex::NonCopyable {
   bool ExecutePacketType3(memory::RingBuffer* reader, u32 packet);
   bool ExecutePacketType3_ME_INIT(memory::RingBuffer* reader, u32 packet, u32 count);
   bool ExecutePacketType3_NOP(memory::RingBuffer* reader, u32 packet, u32 count);
+  /** Handles a NOP packet that a guest hook wrote as a command for the native renderer. */
+  virtual void ExecuteNativePacket([[maybe_unused]] std::span<const u32> words) {}
   bool ExecutePacketType3_INTERRUPT(memory::RingBuffer* reader, u32 packet, u32 count);
   /**
    * Executes the swap packet that VdSwap posts. The packet has 63 words and only the first has

@@ -48,6 +48,12 @@ void XenosPresentation::Resize(u32 width, u32 height) {
   }
 }
 
+void XenosPresentation::ReplaceWindow(const NativeWindow& window) {
+  presenter_->Attach(nullptr, nullptr);
+  attached_ = false;
+  surface_.SetWindow(window);
+}
+
 bool XenosPresentation::ConnectToWindow() {
   u32 width = 0;
   u32 height = 0;

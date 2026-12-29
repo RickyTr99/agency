@@ -92,6 +92,12 @@ Result<void> XenosGraphicsDriverBase::SetSurface(const NativeWindow& window) {
   return Ok();
 }
 
+void XenosGraphicsDriverBase::ReplaceWindow(const NativeWindow& window) {
+  if (presentation_) {
+    presentation_->ReplaceWindow(window);
+  }
+}
+
 void XenosGraphicsDriverBase::ResizeSurface(u32 width, u32 height) {
   if (presentation_) {
     presentation_->Resize(width, height);

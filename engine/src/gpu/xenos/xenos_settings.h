@@ -43,6 +43,12 @@ class XenosSettings : public SettingOwner {
               "Fake sample count for occlusion queries", Range{1, 100000});
   REX_SETTING(bool, allow_invalid_fetch_constants, false, "Allow invalid fetch constants");
   REX_SETTING(std::string, dump_shaders, "", "Path to dump shaders to");
+  REX_SETTING(std::string, native_shaders, "",
+              "Shader package of the native renderer, which replaces the GPU emulation when set");
+  REX_SETTING(i32, native_scale, 4,
+              "Resolution of the native renderer in quarters of the console's 1280x720: 3 is 960x540, "
+              "6 is 1920x1080. It can change while the game runs",
+              Range{3, 12});
   REX_SETTING(std::string, swap_post_effect, "none", "Swap post effect",
               Allowed("none", "fxaa", "fxaa_extreme"), kRequiresRestart);
   REX_SETTING(bool, store_shaders, true,

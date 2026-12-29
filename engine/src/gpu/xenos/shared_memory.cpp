@@ -736,12 +736,26 @@ void SharedMemory::EraseStreamedPageShadows(u32 page_first, u32 page_last) {
   }
 }
 
+void SharedMemory::CopyForUpload(u8* dest, const u8* source, size_t size) const {
+  switch (upload_swap_) {
+    case UploadSwap::kNone:
+      std::memcpy(dest, source, size);
+      break;
+    case UploadSwap::k8In16:
+      memory::copy_and_swap(reinterpret_cast<u16*>(dest), reinterpret_cast<const u16*>(source), size / 2);
+      break;
+    case UploadSwap::k8In32:
+      memory::copy_and_swap(reinterpret_cast<u32*>(dest), reinterpret_cast<const u32*>(source), size / 4);
+      break;
+  }
+}
+
 void SharedMemory::CopyPagesForUpload(u32 page_first, u32 page_count, const u8* source, u8* dest) {
   if (!page_count) {
     return;
   }
   if (!upload_allow_streamed_ || !stream_skip_unchanged_) {
-    std::memcpy(dest, source, static_cast<size_t>(page_count) << page_size_log2_);
+    CopyForUpload(dest, source, static_cast<size_t>(page_count) << page_size_log2_);
     EraseStreamedPageShadows(page_first, page_first + page_count - 1);
     return;
   }
@@ -756,9 +770,9 @@ void SharedMemory::CopyPagesForUpload(u32 page_first, u32 page_count, const u8* 
         shadow = std::make_unique<u8[]>(page_size);
       }
       std::memcpy(shadow.get(), page_source, page_size);
-      std::memcpy(page_dest, shadow.get(), page_size);
+      CopyForUpload(page_dest, shadow.get(), page_size);
     } else {
-      std::memcpy(page_dest, page_source, page_size);
+      CopyForUpload(page_dest, page_source, page_size);
       streamed_page_shadows_.erase(page);
     }
   }

@@ -38,6 +38,7 @@
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/native_renderer.h"
 #include "gpu/xenos/readback_eviction.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/xenos_counters.h"
@@ -691,7 +692,7 @@ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuff
 bool VulkanCommandProcessor::CompileGLSLToSPIRV(VkShaderStageFlagBits stage,
                                                 std::string_view source,
                                                 std::vector<u32>& spirv_out,
-                                                std::string& error_out) const {
+                                                std::string& error_out) {
   EShLanguage glslang_stage;
   switch (stage) {
     case VK_SHADER_STAGE_VERTEX_BIT:
@@ -717,6 +718,12 @@ bool VulkanCommandProcessor::CompileGLSLToSPIRV(VkShaderStageFlagBits stage,
       return false;
   }
   return CompileGLSLToSPIRVInternal(glslang_stage, source, spirv_out, error_out);
+}
+
+void VulkanCommandProcessor::ExecuteNativePacket(std::span<const u32> words) {
+  if (native_renderer_ && words.size() == NativeRenderer::kClearWords && words[0] == NativeRenderer::kClearMagic) {
+    native_renderer_->Clear(words.data() + 1);
+  }
 }
 
 bool VulkanCommandProcessor::SetupContext() {
@@ -747,7 +754,8 @@ bool VulkanCommandProcessor::SetupContext() {
 
   // 16384 is the minimum maxUniformBufferRange and exceeds any single uniform buffer needed.
   uniform_buffer_pool_ = std::make_unique<gpu::vulkan::VulkanUploadBufferPool>(
-      vulkan_device, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+      vulkan_device,
+      VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
       rex::RoundUpPow2(
           std::max(gpu::GraphicsUploadBufferPool::kDefaultPageSize, static_cast<size_t>(16384)),
           static_cast<size_t>(device_properties.minUniformBufferOffsetAlignment)));
@@ -955,6 +963,13 @@ bool VulkanCommandProcessor::SetupContext() {
                                               *this, guest_shader_pipeline_stages_);
   if (!texture_cache_) {
     REXGPU_FAIL(false, "Failed to initialize the texture cache");
+  }
+  if (const std::string package = GetXenosSettings().native_shaders.Get(); !package.empty()) {
+    native_renderer_ = std::make_unique<NativeRenderer>(*this);
+    if (!native_renderer_->Initialize(package)) {
+      native_renderer_.reset();
+      REXGPU_FAIL(false, "Failed to initialize the native renderer");
+    }
   }
   // A scaled resolve destination about to be read by a texture load must hold what a deferred
   // resolve has not written yet.
@@ -1917,6 +1932,8 @@ void VulkanCommandProcessor::ShutdownContext() {
 
   texture_cache_.reset();
 
+  native_renderer_.reset();
+
   pipeline_cache_.reset();
 
   render_target_cache_.reset();
@@ -2205,6 +2222,13 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   if (shared_memory_) {
     shared_memory_->OnGuestFrameEnd(GetXenosSettings().gpu_stream_dynamic_pages.Get(),
                                     GetXenosSettings().gpu_stream_skip_unchanged.Get());
+    if (native_renderer_) {
+      for (VulkanSharedMemory* memory :
+           {&native_renderer_->vertex_memory(), &native_renderer_->index_memory()}) {
+        memory->OnGuestFrameEnd(GetXenosSettings().gpu_stream_dynamic_pages.Get(),
+                                GetXenosSettings().gpu_stream_skip_unchanged.Get());
+      }
+    }
   }
 
   // Opens a submission when the swap is the only command in the frame.
@@ -2235,9 +2259,17 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
   u32 frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
   xenos::TextureFormat frontbuffer_format;
   bool swap_source_needs_rb_swap = false;
-  VkImageView swap_texture_view = texture_cache_->RequestSwapTexture(
-      frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
-      &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
+  VkImageView swap_texture_view = VK_NULL_HANDLE;
+  if (native_renderer_) {
+    swap_texture_view = native_renderer_->GetSwapView(
+        frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_width_unscaled,
+        frontbuffer_height_unscaled, frontbuffer_format, swap_source_needs_rb_swap);
+  }
+  if (swap_texture_view == VK_NULL_HANDLE) {
+    swap_texture_view = texture_cache_->RequestSwapTexture(
+        frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
+        &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
+  }
   if (swap_texture_view == VK_NULL_HANDLE) {
     REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
     return;
@@ -2992,6 +3024,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
 
   if (in_render_pass_) {
+    CloseHostOcclusionQuery();
+    pre_pass_ = UINT32_MAX;
     if (use_dynamic_rendering) {
       deferred_command_buffer_.CmdVkEndRendering();
     } else {
@@ -3003,6 +3037,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   current_render_pass_ = use_dynamic_rendering ? VK_NULL_HANDLE : render_pass;
   current_framebuffer_ = framebuffer;
   current_transfer_dest_view_ = VK_NULL_HANDLE;
+  pre_pass_ = deferred_command_buffer_.CmdPrePass();
+  ++render_pass_serial_;
+  ++performance_backend_.render_passes;
 
   if (use_dynamic_rendering) {
     VkRenderingAttachmentInfo color_attachments[xenos::kMaxColorRenderTargets];
@@ -3067,6 +3104,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
 
   if (in_render_pass_) {
+    CloseHostOcclusionQuery();
+    pre_pass_ = UINT32_MAX;
     if (use_dynamic_rendering) {
       deferred_command_buffer_.CmdVkEndRendering();
     } else {
@@ -3147,6 +3186,8 @@ void VulkanCommandProcessor::EndRenderPass() {
   if (!in_render_pass_) {
     return;
   }
+  CloseHostOcclusionQuery();
+  pre_pass_ = UINT32_MAX;
   if (current_render_pass_ == VK_NULL_HANDLE) {
     deferred_command_buffer_.CmdVkEndRendering();
   } else {
@@ -3520,6 +3561,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         static_cast<u32>(regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode));
   };
 
+  if (native_renderer_) {
+    return native_renderer_->Draw();
+  }
   xenos::EDRAMMode edram_mode = regs.Get<xenos::reg::RB_MODECONTROL>().edram_mode;
   if (edram_mode == xenos::EDRAMMode::kCopy) {
     return IssueCopy();
@@ -3951,6 +3995,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       render_target_cache_->GetLastUpdateRenderPass(),
       render_target_cache_->GetLastUpdateFramebuffer());
+  for (const std::pair<u32, u32>& range : draw_request_ranges_) {
+    shared_memory_->MarkUsedInRenderPass(range.first, range.second);
+  }
+  if (primitive_processing_result.index_buffer_type ==
+      PrimitiveProcessor::ProcessedIndexBufferType::kGuestDMA) {
+    shared_memory_->MarkUsedInRenderPass(
+        primitive_processing_result.guest_index_base,
+        primitive_processing_result.host_draw_vertex_count *
+            (primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16 ? 2 : 4));
+  }
+  OpenHostOcclusionQuery();
 
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||
@@ -4568,11 +4623,6 @@ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
   occlusion_query_pool_ = VK_NULL_HANDLE;
-  occlusion_query_readback_buffer_ = VK_NULL_HANDLE;
-  occlusion_query_readback_memory_ = VK_NULL_HANDLE;
-  occlusion_query_readback_memory_type_ = UINT32_MAX;
-  occlusion_query_readback_memory_size_ = 0;
-  occlusion_query_readback_mapping_ = nullptr;
 
   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
@@ -4588,27 +4638,6 @@ bool VulkanCommandProcessor::InitializeOcclusionQueryResources() {
     return false;
   }
 
-  if (!gpu::vulkan::objects::CreateDedicatedAllocationBuffer(
-          vulkan_device, sizeof(u64) * kMaxOcclusionQueries, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-          gpu::vulkan::objects::MemoryPurpose::kReadback, occlusion_query_readback_buffer_,
-          occlusion_query_readback_memory_, &occlusion_query_readback_memory_type_,
-          &occlusion_query_readback_memory_size_)) {
-    REXGPU_WARN(
-        "VulkanCommandProcessor: Failed to create occlusion query readback buffer, using fake "
-        "sample counts");
-    ShutdownOcclusionQueryResources();
-    return false;
-  }
-
-  if (dfn.vkMapMemory(device, occlusion_query_readback_memory_, 0, VK_WHOLE_SIZE, 0,
-                      reinterpret_cast<void**>(&occlusion_query_readback_mapping_)) != VK_SUCCESS) {
-    REXGPU_WARN(
-        "VulkanCommandProcessor: Failed to map occlusion query readback buffer, using fake sample "
-        "counts");
-    ShutdownOcclusionQueryResources();
-    return false;
-  }
-
   occlusion_query_resources_available_ = true;
   return true;
 }
@@ -4621,25 +4650,11 @@ void VulkanCommandProcessor::ShutdownOcclusionQueryResources() {
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   VkDevice device = vulkan_device->GetDevice();
 
-  if (occlusion_query_readback_mapping_ && occlusion_query_readback_memory_ != VK_NULL_HANDLE) {
-    dfn.vkUnmapMemory(device, occlusion_query_readback_memory_);
-  }
-  occlusion_query_readback_mapping_ = nullptr;
-  if (occlusion_query_readback_buffer_ != VK_NULL_HANDLE) {
-    dfn.vkDestroyBuffer(device, occlusion_query_readback_buffer_, nullptr);
-  }
-  if (occlusion_query_readback_memory_ != VK_NULL_HANDLE) {
-    dfn.vkFreeMemory(device, occlusion_query_readback_memory_, nullptr);
-  }
   if (occlusion_query_pool_ != VK_NULL_HANDLE) {
     dfn.vkDestroyQueryPool(device, occlusion_query_pool_, nullptr);
   }
 
   occlusion_query_pool_ = VK_NULL_HANDLE;
-  occlusion_query_readback_buffer_ = VK_NULL_HANDLE;
-  occlusion_query_readback_memory_ = VK_NULL_HANDLE;
-  occlusion_query_readback_memory_type_ = UINT32_MAX;
-  occlusion_query_readback_memory_size_ = 0;
 }
 
 #ifdef REXGLUE_ENABLE_PERF_COUNTERS
@@ -4711,13 +4726,7 @@ void VulkanCommandProcessor::CollectGPUTimestamps(u64 first_submission, u64 last
 #endif
 
 void VulkanCommandProcessor::DisableHostOcclusionQueries() {
-  if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
-    if (BeginSubmission(true)) {
-      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
-                                             active_occlusion_query_.host_index);
-      EndSubmission(false);
-    }
-  }
+  CloseHostOcclusionQuery();
   active_occlusion_query_ = {};
   occlusion_query_cursor_ = 0;
   occlusion_query_resources_available_ = false;
@@ -4725,79 +4734,74 @@ void VulkanCommandProcessor::DisableHostOcclusionQueries() {
 
 bool VulkanCommandProcessor::BeginGuestOcclusionQuery() {
   if (!GetXenosSettings().occlusion_query_enable.Get() || !occlusion_query_resources_available_ ||
-      occlusion_query_pool_ == VK_NULL_HANDLE || occlusion_query_readback_mapping_ == nullptr) {
+      occlusion_query_pool_ == VK_NULL_HANDLE) {
     return false;
   }
-  if (active_occlusion_query_.valid) {
-    // Only one occlusion query can be active at a time; a begin without an end replaces it. This
-    // happens before anything below can end the submission, which would end the query as well.
-    if (!BeginSubmission(true)) {
-      return false;
-    }
-    EndRenderPass();
-    GetDeferredCommandBuffer().CmdVkEndQuery(occlusion_query_pool_,
-                                             active_occlusion_query_.host_index);
-    active_occlusion_query_ = {};
-  }
+  // Only one occlusion query can be active at a time; a begin without an end replaces it.
+  CloseHostOcclusionQuery();
+  active_occlusion_query_ = {};
 
-  if (occlusion_query_cursor_ >= kMaxOcclusionQueries) {
+  // One guest query can take several indices, and draws cannot await a submission.
+  constexpr u32 kIndexReserve = 256;
+  if (occlusion_query_cursor_ > kMaxOcclusionQueries - kIndexReserve) {
     // Results still in flight must not be overwritten by the reused indices.
     CompleteOcclusionQueries(true);
+    occlusion_query_cursor_ = 0;
   }
-  u32 host_index = 0;
-  if (!AcquireOcclusionQueryIndex(host_index)) {
-    return false;
-  }
-  if (!BeginSubmission(true)) {
-    return false;
-  }
-
-  EndRenderPass();
-
-  DeferredCommandBuffer& command_buffer = GetDeferredCommandBuffer();
-  command_buffer.CmdVkResetQueryPool(occlusion_query_pool_, host_index, 1);
-  command_buffer.CmdVkBeginQuery(occlusion_query_pool_, host_index, 0);
-  active_occlusion_query_.host_index = host_index;
   active_occlusion_query_.valid = true;
   return true;
 }
 
+void VulkanCommandProcessor::OpenHostOcclusionQuery() {
+  if (!active_occlusion_query_.valid || active_occlusion_query_.host_open) {
+    return;
+  }
+  if (pre_pass_ == UINT32_MAX || occlusion_query_cursor_ >= kMaxOcclusionQueries) {
+    active_occlusion_query_.incomplete = true;
+    return;
+  }
+  const u32 host_index = occlusion_query_cursor_++;
+  deferred_command_buffer_.PrePassResetQuery(pre_pass_, occlusion_query_pool_, host_index);
+  deferred_command_buffer_.CmdVkBeginQuery(occlusion_query_pool_, host_index, 0);
+  active_occlusion_query_.host_indices.push_back(host_index);
+  active_occlusion_query_.host_open = true;
+}
+
+void VulkanCommandProcessor::CloseHostOcclusionQuery() {
+  if (!active_occlusion_query_.host_open) {
+    return;
+  }
+  deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
+                                         active_occlusion_query_.host_indices.back());
+  active_occlusion_query_.host_open = false;
+}
+
 bool VulkanCommandProcessor::EndGuestOcclusionQuery(u32 sample_count_address) {
   if (!GetXenosSettings().occlusion_query_enable.Get() || !occlusion_query_resources_available_ ||
-      !active_occlusion_query_.valid || occlusion_query_pool_ == VK_NULL_HANDLE ||
-      occlusion_query_readback_mapping_ == nullptr) {
+      !active_occlusion_query_.valid || occlusion_query_pool_ == VK_NULL_HANDLE) {
     return false;
   }
 
-  u32 host_index = active_occlusion_query_.host_index;
+  CloseHostOcclusionQuery();
+  ActiveOcclusionQuery query = std::move(active_occlusion_query_);
   active_occlusion_query_ = {};
 
+  // The result is written when this submission completes, so there has to be one.
   if (!BeginSubmission(true)) {
     return false;
   }
-
-  EndRenderPass();
-
-  DeferredCommandBuffer& command_buffer = GetDeferredCommandBuffer();
-  command_buffer.CmdVkEndQuery(occlusion_query_pool_, host_index);
-  command_buffer.CmdVkCopyQueryPoolResults(
-      occlusion_query_pool_, host_index, 1, occlusion_query_readback_buffer_,
-      sizeof(u64) * host_index, sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-
-  PushBufferMemoryBarrier(occlusion_query_readback_buffer_, sizeof(u64) * host_index, sizeof(u64),
-                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-                          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
 
   // The guest sees the query as unfinished until the result is written after the submission
   // completes, like with the GPU running behind the command processor on the console. A result
   // not yet written for the same address would be overwritten by the new query anyway.
   pending_occlusion_queries_.erase(
       std::remove_if(pending_occlusion_queries_.begin(), pending_occlusion_queries_.end(),
-                     [sample_count_address](const PendingOcclusionQuery& query) {
-                       return query.sample_count_address == sample_count_address;
+                     [sample_count_address](const PendingOcclusionQuery& pending) {
+                       return pending.sample_count_address == sample_count_address;
                      }),
       pending_occlusion_queries_.end());
-  pending_occlusion_queries_.push_back({GetCurrentSubmission(), host_index, sample_count_address});
+  pending_occlusion_queries_.push_back({GetCurrentSubmission(), std::move(query.host_indices),
+                                        query.incomplete, sample_count_address});
   return true;
 }
 
@@ -4805,7 +4809,6 @@ void VulkanCommandProcessor::CompleteOcclusionQueries(bool wait) {
   const gpu::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
-  bool readback_invalidated = false;
   while (!pending_occlusion_queries_.empty()) {
     u64 submission = pending_occlusion_queries_.front().submission;
     if (submission_completed_ < submission) {
@@ -4819,27 +4822,29 @@ void VulkanCommandProcessor::CompleteOcclusionQueries(bool wait) {
       // Updating the completed submission may have already written the result.
       continue;
     }
-    PendingOcclusionQuery query = pending_occlusion_queries_.front();
+    PendingOcclusionQuery query = std::move(pending_occlusion_queries_.front());
     pending_occlusion_queries_.pop_front();
-    if (device_lost_ || !occlusion_query_readback_mapping_) {
+    if (device_lost_ || occlusion_query_pool_ == VK_NULL_HANDLE) {
       continue;
     }
-    if (!readback_invalidated && !(vulkan_device->GetMemoryTypes().host_coherent &
-                                   (static_cast<u32>(1) << occlusion_query_readback_memory_type_))) {
-      VkMappedMemoryRange memory_range = {};
-      memory_range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-      memory_range.memory = occlusion_query_readback_memory_;
-      memory_range.offset = 0;
-      memory_range.size = std::min(
-          rex::RoundUpNonZero(static_cast<VkDeviceSize>(sizeof(u64) * kMaxOcclusionQueries),
-                              vulkan_device->GetProperties().nonCoherentAtomSize),
-          occlusion_query_readback_memory_size_);
-      dfn.vkInvalidateMappedMemoryRanges(device, 1, &memory_range);
-      readback_invalidated = true;
+    u64 samples = 0;
+    for (u32 host_index : query.host_indices) {
+      u64 result = 0;
+      if (dfn.vkGetQueryPoolResults(device, occlusion_query_pool_, host_index, 1, sizeof(result),
+                                    &result, sizeof(result),
+                                    VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) {
+        query.incomplete = true;
+        break;
+      }
+      samples += result;
     }
-    const u64* results = reinterpret_cast<const u64*>(occlusion_query_readback_mapping_);
-    WriteGuestOcclusionResult(query.sample_count_address,
-                              NormalizeOcclusionSamples(results[query.host_index]));
+    if (query.incomplete) {
+      // Visible is the safe answer.
+      samples = std::max(
+          samples,
+          static_cast<u64>(GetXenosSettings().query_occlusion_fake_sample_count.Get()));
+    }
+    WriteGuestOcclusionResult(query.sample_count_address, NormalizeOcclusionSamples(samples));
   }
 }
 
@@ -5069,6 +5074,10 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
   }
 
   shared_memory_->CompletedSubmissionUpdated();
+  if (native_renderer_) {
+    native_renderer_->vertex_memory().CompletedSubmissionUpdated();
+    native_renderer_->index_memory().CompletedSubmissionUpdated();
+  }
 
   primitive_processor_->CompletedSubmissionUpdated();
 
@@ -5363,12 +5372,6 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
   if (submission_open_) {
     REX_ASSERT(!scratch_buffer_used_);
 
-    if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
-      deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
-                                             active_occlusion_query_.host_index);
-      active_occlusion_query_ = {};
-    }
-
     EndRenderPass();
 
     pipeline_cache_->EndSubmission();
@@ -5378,6 +5381,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     primitive_processor_->EndSubmission();
 
     shared_memory_->EndSubmission();
+    if (native_renderer_) {
+      native_renderer_->vertex_memory().EndSubmission();
+      native_renderer_->index_memory().EndSubmission();
+    }
 
     uniform_buffer_pool_->FlushWrites();
 

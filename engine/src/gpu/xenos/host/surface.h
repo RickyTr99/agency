@@ -35,6 +35,7 @@ class Surface : public rex::NonCopyable {
     kTypeIndexWaylandSurface, /**< Preferred over xcb, which needs XWayland there. */
     kTypeIndexXCBWindow,
     kTypeIndexWin32HWND,
+    kTypeIndexAndroidNativeWindow,
     kTypeIndexCAMetalLayer, /**< Presented via MoltenVK with VK_EXT_metal_surface. */
   };
   /** Bit mask of `TypeIndex` values, 1 bit per surface type. */
@@ -43,6 +44,7 @@ class Surface : public rex::NonCopyable {
     kTypeFlagWaylandSurface = static_cast<TypeFlags>(1) << kTypeIndexWaylandSurface,
     kTypeFlagXCBWindow = static_cast<TypeFlags>(1) << kTypeIndexXCBWindow,
     kTypeFlagWin32HWND = static_cast<TypeFlags>(1) << kTypeIndexWin32HWND,
+    kTypeFlagAndroidNativeWindow = static_cast<TypeFlags>(1) << kTypeIndexAndroidNativeWindow,
     kTypeFlagCAMetalLayer = static_cast<TypeFlags>(1) << kTypeIndexCAMetalLayer,
   };
 
@@ -101,6 +103,9 @@ class NativeSurface final : public Surface {
   void SetSize(u32 width, u32 height) {
     size_.store((static_cast<u64>(width) << 32) | height, std::memory_order_release);
   }
+
+  /** Only while no presenter is attached. */
+  void SetWindow(const NativeWindow& window) { window_ = window; }
 
   void* GetHWND() const { return window_.window; }
 

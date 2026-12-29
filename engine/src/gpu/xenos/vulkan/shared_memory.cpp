@@ -60,7 +60,8 @@ bool VulkanSharedMemory::Initialize() {
   buffer_create_info.flags = sparse_flags;
   buffer_create_info.size = kBufferSize;
   buffer_create_info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+                             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
   buffer_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   buffer_create_info.queueFamilyIndexCount = 0;
   buffer_create_info.pQueueFamilyIndices = nullptr;
@@ -168,6 +169,8 @@ bool VulkanSharedMemory::Initialize() {
       return false;
     }
   }
+
+  page_render_passes_.assign(kBufferSize >> GetPageSizeLog2(), 0);
 
   last_usage_ = Usage::kTransferDestination;
   last_written_range_ = std::make_pair<u32, u32>(0, 0);
@@ -287,19 +290,67 @@ bool VulkanSharedMemory::AllocateSparseHostGPUMemoryRange(u32 offset_allocations
   return true;
 }
 
+void VulkanSharedMemory::MarkUsedInRenderPass(u32 start, u32 length) {
+  if (!length || start >= kBufferSize) {
+    return;
+  }
+  const u32 last = start + std::min(length, kBufferSize - start) - 1;
+  std::fill(page_render_passes_.begin() + (start >> GetPageSizeLog2()),
+            page_render_passes_.begin() + (last >> GetPageSizeLog2()) + 1,
+            command_processor_.GetRenderPassSerial());
+}
+
 bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& upload_page_ranges) {
   REX_PROFILE_SCOPE("gpu");
   if (upload_page_ranges.empty()) {
     return true;
   }
-  // The ranges are sorted, so front and back bound the barrier.
-  Use(Usage::kTransferDestination,
-      std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
-                     (upload_page_ranges.back().first + upload_page_ranges.back().second -
-                      upload_page_ranges.front().first)
-                         << GetPageSizeLog2()));
-  command_processor_.SubmitBarriers(true);
+  // Pages no draw in the open render pass has read can be written before that pass instead of
+  // ending it.
+  u32 pre_pass = last_usage_ == Usage::kRead && !last_written_range_.second
+                     ? command_processor_.GetPrePassForCopies()
+                     : UINT32_MAX;
+  if (pre_pass != UINT32_MAX) {
+    const u32 serial = command_processor_.GetRenderPassSerial();
+    for (const auto& [first, count] : upload_page_ranges) {
+      const auto pages = page_render_passes_.begin() + first;
+      if (std::find(pages, pages + count, serial) != pages + count) {
+        pre_pass = UINT32_MAX;
+        break;
+      }
+    }
+  }
+  if (pre_pass != UINT32_MAX) {
+    // Two copies to the same page would not be ordered.
+    for (const auto& [first, count] : upload_page_ranges) {
+      MarkUsedInRenderPass(first << GetPageSizeLog2(), count << GetPageSizeLog2());
+    }
+  } else {
+    // The ranges are sorted, so front and back bound the barrier.
+    Use(Usage::kTransferDestination,
+        std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
+                       (upload_page_ranges.back().first + upload_page_ranges.back().second -
+                        upload_page_ranges.front().first)
+                           << GetPageSizeLog2()));
+    command_processor_.SubmitBarriers(true);
+  }
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
+  VkPipelineStageFlags read_stage_mask;
+  VkAccessFlags read_access_mask;
+  GetUsageMasks(Usage::kRead, read_stage_mask, read_access_mask);
+  auto copy_regions = [&](VkBuffer upload_buffer) {
+    if (pre_pass == UINT32_MAX) {
+      command_buffer.CmdVkCopyBuffer(upload_buffer, buffer_,
+                                     static_cast<u32>(upload_regions_.size()),
+                                     upload_regions_.data());
+    } else {
+      for (const VkBufferCopy& region : upload_regions_) {
+        command_buffer.PrePassCopyBuffer(pre_pass, upload_buffer, buffer_, region, read_stage_mask,
+                                         read_access_mask);
+      }
+    }
+    upload_regions_.clear();
+  };
   u64 submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;
   upload_regions_.clear();
@@ -332,10 +383,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
                          upload_buffer_mapping);
       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
         REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
-        command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
-                                       static_cast<u32>(upload_regions_.size()),
-                                       upload_regions_.data());
-        upload_regions_.clear();
+        copy_regions(upload_buffer_previous);
       }
       upload_buffer_previous = upload_buffer;
       VkBufferCopy& upload_region = upload_regions_.emplace_back();
@@ -351,10 +399,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   }
   if (!upload_regions_.empty()) {
     REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
-    command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
-                                   static_cast<u32>(upload_regions_.size()),
-                                   upload_regions_.data());
-    upload_regions_.clear();
+    copy_regions(upload_buffer_previous);
   }
   return successful;
 }
@@ -374,7 +419,8 @@ void VulkanSharedMemory::GetUsageMasks(Usage usage, VkPipelineStageFlags& stage_
       break;
   }
   stage_mask = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | guest_shader_pipeline_stages_;
-  access_mask = VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+  access_mask =
+      VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
   switch (usage) {
     case Usage::kRead:
       stage_mask |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;

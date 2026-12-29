@@ -79,6 +79,7 @@ class VulkanDevice : public rex::NonCopyable {
     u32 maxFragmentInputComponents = 64;
     u32 maxFragmentCombinedOutputResources = 4;
     f32 maxSamplerAnisotropy = 1.0f;
+    f32 maxSamplerLodBias = 2.0f;
     u32 maxViewportDimensions[2] = {4096, 4096};
     VkDeviceSize minUniformBufferOffsetAlignment = 256;
     VkDeviceSize minStorageBufferOffsetAlignment = 256;

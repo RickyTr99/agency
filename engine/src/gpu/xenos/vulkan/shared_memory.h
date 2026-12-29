@@ -53,6 +53,9 @@ class VulkanSharedMemory : public SharedMemory {
 
   VkBuffer GetBuffer() const { return buffer_; }
 
+  /** Records that a draw in the open render pass reads the range, see UploadRanges. */
+  void MarkUsedInRenderPass(u32 start, u32 length);
+
   u32 GetInvalidationExpandPages() const override;
 
  protected:
@@ -77,6 +80,8 @@ class VulkanSharedMemory : public SharedMemory {
 
   std::unique_ptr<gpu::vulkan::VulkanUploadBufferPool> upload_buffer_pool_;
   std::vector<VkBufferCopy> upload_regions_;
+  /** The last render pass (GetRenderPassSerial) that uses each page. */
+  std::vector<u32> page_render_passes_;
 };
 
 }  // namespace rex::gpu::vulkan

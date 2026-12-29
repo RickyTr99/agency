@@ -59,6 +59,10 @@ class VulkanPipelineCache {
  public:
   static constexpr size_t kLayoutUIDEmpty = 0;
 
+  VkPipelineCache GetDriverCache() const { return driver_cache_; }
+  /** Has the driver cache saved after a pipeline was added to it from outside this class. */
+  void RequestDriverCacheSave();
+
   class IPipelineLayoutProvider : public NonCopyable {
    public:
     virtual ~IPipelineLayoutProvider() = default;
@@ -400,6 +404,14 @@ class VulkanPipelineCache {
   const std::pair<const PipelineDescription, Pipeline>* last_pipeline_ = nullptr;
 
   void StorageWriteThread();
+  /** Loads the compiled pipelines the driver returned in an earlier session. */
+  void LoadDriverCache(const std::filesystem::path& path);
+  /** Writes them if any was added since the last call. Only for the storage writer thread. */
+  void SaveDriverCache();
+  bool driver_cache_save_requested_ = false;
+  VkPipelineCache driver_cache_ = VK_NULL_HANDLE;
+  std::filesystem::path driver_cache_path_;
+  size_t driver_cache_saved_size_ = 0;
   gpu::ShaderStorage<Shader, PipelineStoredDescription> storage_;
 
   mutable std::mutex creation_request_lock_;

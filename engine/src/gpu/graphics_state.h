@@ -59,6 +59,7 @@ struct GraphicsSystem::State {
 
   std::mutex resize_mutex;
   bool resize_pending = false;
+  std::optional<NativeWindow> replaced_window;
   u32 width = 0;
   u32 height = 0;
 

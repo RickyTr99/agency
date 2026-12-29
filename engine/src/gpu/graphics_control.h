@@ -14,6 +14,7 @@
 #include <chrono>
 #include <memory>
 
+#include <rex/platform/native_window.h>
 #include <rex/guest.h>
 #include <rex/module.h>
 #include <rex/platform.h>
@@ -66,6 +67,9 @@ REX_DECLARE_PRIVATE_INTERFACE(IGraphicsControl, 1)
    * BeginPresent.
    */
   virtual void OnSurfaceResized(u32 width, u32 height) = 0;
+
+  /** Notifies the present thread that the window was replaced. */
+  virtual void OnWindowReplaced(const NativeWindow& window) = 0;
 
   /**
    * Sets the function that runs posted UI work while Stop waits for the present thread.

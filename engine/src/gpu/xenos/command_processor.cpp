@@ -10,6 +10,15 @@
  */
 
 #include <bit>
+#include <rex/platform.h>
+#if REX_PLATFORM_ANDROID
+#include <sched.h>
+#include <unistd.h>
+
+#include <format>
+#include <fstream>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -341,7 +350,40 @@ void CommandProcessor::SetDesiredSwapPostEffect(SwapPostEffect swap_post_effect)
   CallInThread([this, swap_post_effect]() { swap_post_effect_actual_ = swap_post_effect; });
 }
 
+#if REX_PLATFORM_ANDROID
+/**
+ * Restricts the calling thread to the fastest group of cores. Android leaves this thread, which
+ * limits the frame rate, on a slow core while the fast ones idle.
+ */
+static void KeepThreadOnFastestCores() {
+  cpu_set_t fastest;
+  CPU_ZERO(&fastest);
+  long best = 0;
+  const int cpu_count = static_cast<int>(sysconf(_SC_NPROCESSORS_CONF));
+  for (int cpu = 0; cpu < cpu_count && cpu < CPU_SETSIZE; ++cpu) {
+    long frequency = 0;
+    std::ifstream(std::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", cpu)) >>
+        frequency;
+    if (frequency > best) {
+      best = frequency;
+      CPU_ZERO(&fastest);
+    }
+    if (frequency && frequency == best) {
+      CPU_SET(cpu, &fastest);
+    }
+  }
+  // A single fastest core may be busy with something else, so Android chooses there.
+  const int count = CPU_COUNT(&fastest);
+  if (count >= 2 && count < cpu_count && sched_setaffinity(0, sizeof(fastest), &fastest) == 0) {
+    REXGPU_INFO("GPU command thread kept on the {} fastest cores ({} MHz)", count, best / 1000);
+  }
+}
+#endif
+
 void CommandProcessor::WorkerThreadMain() {
+#if REX_PLATFORM_ANDROID
+  KeepThreadOnFastestCores();
+#endif
   if (!SetupContext()) {
     REXGPU_FATAL("Unable to setup command processor internal state");
   }
@@ -1040,7 +1082,13 @@ bool CommandProcessor::ExecutePacketType3_ME_INIT(memory::RingBuffer* reader,
 
 bool CommandProcessor::ExecutePacketType3_NOP(memory::RingBuffer* reader,
                                               [[maybe_unused]] u32 packet, u32 count) {
-  reader->AdvanceRead(count * sizeof(u32));
+  std::array<u32, 16> words;
+  if (count <= words.size()) {
+    for (u32 i = 0; i < count; ++i) words[i] = reader->ReadAndSwap<u32>();
+    ExecuteNativePacket({words.data(), count});
+  } else {
+    reader->AdvanceRead(count * sizeof(u32));
+  }
   return true;
 }
 

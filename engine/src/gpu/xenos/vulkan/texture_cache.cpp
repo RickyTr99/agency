@@ -805,7 +805,8 @@ VkSampler VulkanTextureCache::UseSampler(SamplerParameters parameters, bool& has
   sampler_create_info.addressModeU = kAddressModeMap[static_cast<u32>(parameters.clamp_x)];
   sampler_create_info.addressModeV = kAddressModeMap[static_cast<u32>(parameters.clamp_y)];
   sampler_create_info.addressModeW = kAddressModeMap[static_cast<u32>(parameters.clamp_z)];
-  // LOD biasing is performed in shaders.
+  sampler_create_info.mipLodBias = std::clamp(f32(parameters.lod_bias) / 16.0f, -vulkan_device->GetProperties().maxSamplerLodBias,
+                                              vulkan_device->GetProperties().maxSamplerLodBias);
   if (parameters.aniso_filter != xenos::AnisoFilter::kDisabled) {
     sampler_create_info.anisotropyEnable = VK_TRUE;
     sampler_create_info.maxAnisotropy =
@@ -1824,21 +1825,21 @@ void VulkanTextureCache::UpdateHostTextureBindings(u32 fetch_constant_mask) {
       if (binding->texture && uses_unsigned &&
           host_format_pair.format_unsigned.format != VK_FORMAT_UNDEFINED) {
         vulkan_binding.image_view_unsigned =
-            static_cast<VulkanTexture*>(binding->texture)->GetView(false, binding->host_swizzle);
+            static_cast<VulkanTexture*>(binding->texture)->GetView(false, binding->host_swizzle, !command_processor_.IsNative());
       }
       if (binding->texture_signed && uses_signed &&
           host_format_pair.format_signed.format != VK_FORMAT_UNDEFINED) {
         vulkan_binding.image_view_signed = static_cast<VulkanTexture*>(binding->texture_signed)
-                                               ->GetView(true, binding->host_swizzle);
+                                               ->GetView(true, binding->host_swizzle, !command_processor_.IsNative());
       }
     } else {
       VulkanTexture* texture = static_cast<VulkanTexture*>(binding->texture);
       if (texture) {
         if (uses_unsigned && host_format_pair.format_unsigned.format != VK_FORMAT_UNDEFINED) {
-          vulkan_binding.image_view_unsigned = texture->GetView(false, binding->host_swizzle);
+          vulkan_binding.image_view_unsigned = texture->GetView(false, binding->host_swizzle, !command_processor_.IsNative());
         }
         if (uses_signed && host_format_pair.format_signed.format != VK_FORMAT_UNDEFINED) {
-          vulkan_binding.image_view_signed = texture->GetView(true, binding->host_swizzle);
+          vulkan_binding.image_view_signed = texture->GetView(true, binding->host_swizzle, !command_processor_.IsNative());
         }
       }
     }

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gpu/xenos/pipeline_creation.h"
@@ -129,9 +130,13 @@ class PerformanceSummary {
   static constexpr size_t kReportedResolves = 6;
   // Frame times in 0.5 ms buckets; the last one holds everything from 100 ms.
   static constexpr size_t kFrameBuckets = 201;
+  // Two frames missed at 30 fps: the player sees it.
+  static constexpr double kSlowFrameMs = 80.0;
 
   struct Backend {
     uint64_t submissions = 0;
+    /** 0 when the backend does not count them. */
+    uint64_t render_passes = 0;
     Clock::duration gpu_wait{};
     Clock::duration submission_wait{};
     PipelineWaitBudget::Totals pipelines;
@@ -155,8 +160,14 @@ class PerformanceSummary {
 
   bool Due(Clock::time_point now) const { return enabled_ && now - window_start_ >= kInterval; }
 
-  void AddIdle(Clock::duration duration) { window_.idle += duration; }
-  void AddRegisterWait(Clock::duration duration) { window_.register_wait += duration; }
+  void AddIdle(Clock::duration duration) {
+    window_.idle += duration;
+    frame_idle_ += duration;
+  }
+  void AddRegisterWait(Clock::duration duration) {
+    window_.register_wait += duration;
+    frame_register_wait_ += duration;
+  }
 
   void NoteDraw(const SurfaceUse& surface) {
     ++window_.draws;
@@ -187,8 +198,16 @@ class PerformanceSummary {
   std::vector<std::string> NoteFrame(Clock::time_point now, const Backend& backend) {
     CloseFrameShares(surfaces_);
     CloseFrameShares(resolves_);
+    std::vector<std::string> slow;
+    const auto idle = std::exchange(frame_idle_, {}), register_wait = std::exchange(frame_register_wait_, {});
     if (have_last_frame_) {
       const double ms = std::chrono::duration<double, std::milli>(now - last_frame_).count();
+      if (ms > kSlowFrameMs) {
+        slow.push_back(Format("GPU slow frame: %.0f ms, %llu draws | guest register waits %.0f ms, idle %.0f ms", ms,
+                              static_cast<unsigned long long>(draws_in_frame_),
+                              std::chrono::duration<double, std::milli>(register_wait).count(),
+                              std::chrono::duration<double, std::milli>(idle).count()));
+      }
       ++frame_buckets_[std::min(kFrameBuckets - 1, static_cast<size_t>(ms * 2.0))];
       window_.frame_max_ms = std::max(window_.frame_max_ms, ms);
       window_.frame_ms_sum += ms;
@@ -200,9 +219,10 @@ class PerformanceSummary {
     ++frame_index_;
     draws_in_frame_ = 0;
     if (now - window_start_ < kInterval || window_.frames == 0) {
-      return {};
+      return slow;
     }
     std::vector<std::string> report = Report(backend);
+    report.insert(report.end(), slow.begin(), slow.end());
     StartWindow(now);
     window_backend_start_ = backend;
     return report;
@@ -338,7 +358,7 @@ class PerformanceSummary {
     lines.push_back(Format(
         "GPU performance: %.1f frames/s | frame %.2f ms avg, %.1f ms p99, %.1f ms max | per "
         "frame %.0f draws, "
-        "%.1f resolves, %.1f submissions | blocked per frame: GPU %.2f ms, submission "
+        "%.1f resolves, %.1f submissions, %.1f guest render passes | blocked per frame: GPU %.2f ms, submission "
         "thread %.2f ms, guest "
         "register waits %.2f ms, idle %.2f ms | pipelines %llu drawn after waiting, %llu "
         "timed out, %.1f ms waited, %llu skipped without budget, %llu failed | "
@@ -346,7 +366,8 @@ class PerformanceSummary {
         frames * 1000.0 / window_.frame_ms_sum, frame_ms, FramePercentile(0.99),
         window_.frame_max_ms, double(window_.frame_draws_sum) / frames,
         double(window_.resolves) / frames,
-        double(backend.submissions - window_backend_start_.submissions) / frames, gpu_ms,
+        double(backend.submissions - window_backend_start_.submissions) / frames,
+        double(backend.render_passes - window_backend_start_.render_passes) / frames, gpu_ms,
         submission_ms, per_frame_ms(window_.register_wait), idle_ms,
         static_cast<unsigned long long>(pipelines.drawn_after_wait -
                                         pipelines_start.drawn_after_wait),
@@ -394,6 +415,8 @@ class PerformanceSummary {
   Clock::time_point last_frame_{};
   uint64_t frame_index_ = 0;
   uint64_t draws_in_frame_ = 0;
+  Clock::duration frame_idle_{};
+  Clock::duration frame_register_wait_{};
   Window window_;
   Backend window_backend_start_;
   std::array<uint32_t, kFrameBuckets> frame_buckets_{};

@@ -54,7 +54,11 @@
 
 namespace rex::gpu::vulkan {
 
+class NativeRenderer;
+
 class VulkanCommandProcessor : public CommandProcessor {
+  friend class NativeRenderer;
+
  public:
   enum class SingleTransientDescriptorLayout : u8 {
     kStorageBufferCompute,
@@ -145,8 +149,8 @@ class VulkanCommandProcessor : public CommandProcessor {
         ->GetVulkanDevice();
   }
 
-  bool CompileGLSLToSPIRV(VkShaderStageFlagBits stage, std::string_view source,
-                          std::vector<u32>& spirv_out, std::string& error_out) const;
+  static bool CompileGLSLToSPIRV(VkShaderStageFlagBits stage, std::string_view source,
+                                 std::vector<u32>& spirv_out, std::string& error_out);
 
   /** Returns the deferred drawing command list for the open submission. */
   DeferredCommandBuffer& GetDeferredCommandBuffer() {
@@ -225,6 +229,18 @@ class VulkanCommandProcessor : public CommandProcessor {
    * pipeline barriers that are not part of it. The submission must be open.
    */
   void EndRenderPass();
+  /**
+   * @return The pre-pass work index (see DeferredCommandBuffer::CmdPrePass) for copies that may
+   * replace ending the open guest render pass, or UINT32_MAX when it has to end anyway.
+   */
+  u32 GetPrePassForCopies() const {
+    return in_render_pass_ && pending_barriers_buffer_memory_barriers_.empty() &&
+                   pending_barriers_image_memory_barriers_.empty()
+               ? pre_pass_
+               : UINT32_MAX;
+  }
+  /** Changes for every guest render pass. */
+  u32 GetRenderPassSerial() const { return render_pass_serial_; }
 
   VkDescriptorSetLayout GetSingleTransientDescriptorLayout(
       SingleTransientDescriptorLayout transient_descriptor_layout) const {
@@ -273,7 +289,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   void SetViewport(const VkViewport& viewport);
   void SetScissor(const VkRect2D& scissor);
 
+  bool IsNative() const { return native_renderer_ != nullptr; }
+
  protected:
+  void ExecuteNativePacket(std::span<const u32> words) override;
   bool SetupContext() override;
   void ShutdownContext() override;
 
@@ -492,6 +511,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   void CollectGPUTimestamps(u64 first_submission, u64 last_submission);
 #endif
   bool BeginGuestOcclusionQuery();
+  /** Counts the next draw in the active guest query. The render pass must be open. */
+  void OpenHostOcclusionQuery();
+  /** Must precede the end of a render pass. */
+  void CloseHostOcclusionQuery();
   bool EndGuestOcclusionQuery(u32 sample_count_address);
   // Writes the results of the ended queries whose submissions have completed to the guest, and,
   // if wait is true, awaits the rest.
@@ -649,6 +672,9 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   std::unique_ptr<VulkanPipelineCache> pipeline_cache_;
 
+  /** Draws instead of the emulation when set. */
+  std::unique_ptr<NativeRenderer> native_renderer_;
+
   std::unique_ptr<VulkanTextureCache> texture_cache_;
 
   VkDescriptorPool shared_memory_and_edram_descriptor_pool_ = VK_NULL_HANDLE;
@@ -753,19 +779,20 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool scratch_buffer_used_ = false;
 
   VkQueryPool occlusion_query_pool_ = VK_NULL_HANDLE;
-  VkBuffer occlusion_query_readback_buffer_ = VK_NULL_HANDLE;
-  VkDeviceMemory occlusion_query_readback_memory_ = VK_NULL_HANDLE;
-  u32 occlusion_query_readback_memory_type_ = UINT32_MAX;
-  VkDeviceSize occlusion_query_readback_memory_size_ = 0;
-  u8* occlusion_query_readback_mapping_ = nullptr;
   bool occlusion_query_resources_available_ = false;
+  /** A guest query has a host query for each render pass it draws in. */
   struct ActiveOcclusionQuery {
-    u32 host_index = UINT32_MAX;
+    std::vector<u32> host_indices;
     bool valid = false;
+    /** The last host query is open, which is only possible inside a render pass. */
+    bool host_open = false;
+    /** Draws went uncounted, so the result has to be made up. */
+    bool incomplete = false;
   } active_occlusion_query_;
   struct PendingOcclusionQuery {
     u64 submission;
-    u32 host_index;
+    std::vector<u32> host_indices;
+    bool incomplete;
     u32 sample_count_address;
   };
   std::deque<PendingOcclusionQuery> pending_occlusion_queries_;
@@ -822,6 +849,9 @@ class VulkanCommandProcessor : public CommandProcessor {
    */
   VkImageView current_transfer_dest_view_ = VK_NULL_HANDLE;
   bool in_render_pass_ = false;
+  /** UINT32_MAX when no guest render pass is open. */
+  u32 pre_pass_ = UINT32_MAX;
+  u32 render_pass_serial_ = 0;
 
   /** Exactly one of the title and external graphics pipelines is bound, the other is null. */
   VkPipeline current_guest_graphics_pipeline_;

@@ -77,6 +77,9 @@ class IGraphicsDriver : public IDriver, public IOverlayRenderer {
   /** Waits until the title finishes a frame or the time runs out. */
   virtual FrameStatus WaitForFrame(u32 timeout_ms) = 0;
 
+  /** Presents to another window from now on. Android replaces it each time the app comes back. */
+  virtual void ReplaceWindow([[maybe_unused]] const NativeWindow& window) {}
+
   /** Resizes the swap chain. Called before BeginPresent after the window changed size. */
   virtual void ResizeSurface(u32 width, u32 height) = 0;
 
