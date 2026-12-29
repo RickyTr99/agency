@@ -1,0 +1,22 @@
+# ReXGlue runtime settings, read from <exe dir>/crackdown.toml. The launcher's choices are saved in
+# user_data/settings.toml, which is loaded after this file.
+
+# The game reads resolved render targets on the CPU; without readback that memory stays stale.
+gpu.xenos.readback_resolve = "fast"
+# Copy back only resolves up to 256 KB; the large ones are not read on the CPU and cost frame rate.
+gpu.xenos.readback_resolve_max_bytes = 262144
+crackdown.log_max_file_size_mb = 30
+
+# The guest video mode would otherwise follow the window size.
+ui.video_mode_width = 1280
+ui.video_mode_height = 720
+
+ui.fullscreen = false
+ui.window_width = 1280
+ui.window_height = 720
+ui.monitor = 1
+
+# Keyboard and mouse mode (launcher toggle): the mouse turns the camera, left click fires and right click locks on.
+hid.mnk_mouse = true
+hid.keybind_right_trigger = "E,O,LMB"
+hid.keybind_left_trigger = "Q,I,RMB"
