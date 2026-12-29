@@ -20,8 +20,6 @@ namespace setting_names_detail {
 
 inline constexpr auto kAliases = std::to_array<SettingAlias>({
     // The port's own settings.
-    {"crackdown_launcher", "crackdown.launcher"},
-    {"crackdown_skip_launcher", "crackdown.skip_launcher"},
     {"crackdown_skip_intro", "crackdown.skip_intro"},
     {"crackdown_free_aim", "crackdown.free_aim"},
     {"crackdown_pc_driving", "crackdown.pc_driving"},
@@ -42,15 +40,7 @@ inline constexpr auto kAliases = std::to_array<SettingAlias>({
     {"crackdown_aspect_ratio", "crackdown.aspect_ratio"},
     {"crackdown_field_of_view", "crackdown.field_of_view"},
     {"crackdown_language", "crackdown.language"},
-    {"crackdown_launcher_x", "crackdown.launcher_x"},
-    {"crackdown_launcher_y", "crackdown.launcher_y"},
-    {"crackdown_launcher_width", "crackdown.launcher_width"},
-    {"crackdown_launcher_height", "crackdown.launcher_height"},
-    {"crackdown_launcher_maximized", "crackdown.launcher_maximized"},
-    {"crackdown_launcher_fullscreen", "crackdown.launcher_fullscreen"},
     {"crackdown_window_size_units", "crackdown.window_size_units"},
-    {"crackdown_launcher_handoff", "crackdown.launcher_handoff"},
-    {"crackdown_relaunch_attempt", "crackdown.relaunch_attempt"},
     {"crackdown_sharp_hud_text", "crackdown.sharp_hud_text"},
     {"crackdown_button_prompts", "crackdown.button_prompts"},
     {"crackdown_debug_frame_dips", "crackdown.debug_frame_dips"},

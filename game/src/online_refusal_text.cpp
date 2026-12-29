@@ -1,6 +1,6 @@
 #include "online_refusal_text.h"
 
-#include "launcher_l10n.h"
+#include "l10n.h"
 #include "notice_overlay.h"
 #include "online/invite_refusal.h"
 #include "online/protocol.h"

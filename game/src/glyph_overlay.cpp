@@ -26,6 +26,7 @@
 #include "game_files.h"
 #include "guest_layout.h"
 #include "guest_memory.h"
+#include "native_guest.h"
 #include "native_ui_resolution.h"
 #include "setting_access.h"
 #include "sha256.h"
@@ -330,8 +331,11 @@ bool crackdown::InstallGlyphOverlay(rex::filesystem::IFileSystem& file_system, r
   }
 
   // The cache is valid for these exact inputs, binds and mouse mode included.
-  const int render_height = crackdown::NativeUiRenderHeight(crackdown::SettingInt("resolution_scale", 1),
-                                                             crackdown::SettingInt("internal_render_scale", 100));
+  const int render_height =
+      crackdown::native::Enabled()
+          ? 720 * crackdown::SettingInt("gpu.xenos.native_scale", 4) / 4
+          : crackdown::NativeUiRenderHeight(crackdown::SettingInt("resolution_scale", 1),
+                                            crackdown::SettingInt("internal_render_scale", 100));
   const uint32_t atlas_scale = crackdown::NativeUiAtlasScale(render_height);
   crackdown::Sha256 hash;
   hash.Update(kGeneratorVersion.data(), kGeneratorVersion.size());

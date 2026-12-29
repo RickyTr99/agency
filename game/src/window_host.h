@@ -29,10 +29,6 @@ void SetCursorOverlayOpen(bool open);
 void PushCursorOverlay();
 void PopCursorOverlay();
 
-// Blocks the pads from the title while the window has no focus or `launcher_open` is true, through
-// IInputSystem::AcquireUIBlock.
-void SetGameInputGate(bool launcher_open);
-
 // Whether this process owns local physical input (keyboard focus). Any thread.
 bool LocalInputAccepted();
 

@@ -4,6 +4,8 @@
 
 #include "hang_watchdog.h"
 
+#include "game_pause.h"
+
 #include <atomic>
 #include <cstdint>
 
@@ -314,7 +316,7 @@ void Watch(std::filesystem::path log_file) {
       }
     }
     const uint64_t now = MonotonicMs();
-    if (detector.Poll(g_guest_frames.load(), LocalInputAccepted() && !WindowMinimized(), now)) {
+    if (detector.Poll(g_guest_frames.load(), LocalInputAccepted() && !WindowMinimized() && !GamePaused(), now)) {
       WriteStallReport(log_file, detector.unchanged_ms(now));
     }
   }

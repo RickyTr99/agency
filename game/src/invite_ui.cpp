@@ -10,7 +10,7 @@
 
 #include "cheat_menu_input.h"
 #include "controller_glyphs.h"
-#include "launcher_l10n.h"
+#include "l10n.h"
 #include "online/friend_view.h"
 #include "online_bridge.h"
 #include "online_log.h"

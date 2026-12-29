@@ -50,7 +50,6 @@ namespace {
 
 const std::vector<std::string> kGameSettingKeys = [] {
   std::vector<std::string> keys = {
-      "crackdown_launcher",
       "crackdown_skip_intro",
       free_aim::kSetting,
       kGettingBusySetting,
@@ -133,17 +132,12 @@ bool IsLiveKey(std::string_view key) {
          key.starts_with("crackdown_keybind_") || key.starts_with("crackdown_online_");
 }
 
-constexpr const char* kPlayerWindowKeys[] = {kFullscreenKey, "window_width", "window_height", "monitor"};
-
-// The player's window settings from before the launcher borrowed the window for itself.
-std::map<std::string, std::string, std::less<>> g_player_window;
-
 std::atomic<int> g_active_canvas_width{1280};
 std::atomic<bool> g_active_original_picture{true};
 
-// A registered binding holding no text is one the player cleared; the launcher keeps it apart from a missing one.
+// A registered binding holding no text is one the player cleared; the store keeps it apart from a missing one.
 std::string CapturedText(const std::string& key) {
-  std::string text = PlayerSettingText(key);
+  std::string text = SettingText(key);
   if (text.empty() && IsBindingKey(key) && FindSetting(key)) {
     return kUnboundBinding;
   }
@@ -197,7 +191,7 @@ trg::TextFileSettings OpenPlayerFile(const std::filesystem::path& path) {
   std::error_code ec;
   std::filesystem::create_directories(path.parent_path(), ec);
   if (!std::filesystem::exists(path, ec)) {
-    std::ofstream(path) << "# Crackdown player settings, written by the launcher.\n"
+    std::ofstream(path) << "# Crackdown player settings, written by the app.\n"
                            "# Loaded after crackdown.toml. Remove a line to use the shipped value.\n";
   }
   return trg::TextFileSettings(Utf8(path));
@@ -372,17 +366,6 @@ void MigrateWindowSizeSetting(const std::filesystem::path& path) {
               SettingInt("window_height", 0));
 }
 
-void RememberPlayerWindow() {
-  for (const char* key : kPlayerWindowKeys) {
-    g_player_window[key] = SettingText(key);
-  }
-}
-
-std::string PlayerSettingText(std::string_view key) {
-  const auto found = g_player_window.find(key);
-  return found == g_player_window.end() ? SettingText(key) : found->second;
-}
-
 int ActiveCanvasWidth() {
   return g_active_canvas_width.load(std::memory_order_relaxed);
 }
@@ -397,18 +380,6 @@ std::optional<double> ActiveCameraAspect() {
 UiFit ActiveUiFit() {
   const std::optional<double> aspect = ActiveCameraAspect();
   return aspect ? UiFitFor(*aspect) : UiFit{};
-}
-
-WindowPlacement SavedLauncherPlacement() {
-  struct Cvars {
-    int GetInt(const char* key, int) const { return std::atoi(SettingText(key).c_str()); }
-    bool GetBool(const char* key, bool) const { return SettingText(key) == "true"; }
-  };
-  return ReadPlacement(Cvars{});
-}
-
-bool SavedLauncherFullscreen() {
-  return Settings().launcher_fullscreen.Get();
 }
 
 void FitWindowToDisplay() {
@@ -586,11 +557,11 @@ void ApplyAspectRatio(rex::SettingLayer layer, std::optional<bool> fullscreen) {
   const AspectRatio aspect = ParseAspectRatio(Settings().aspect_ratio.Get());
   WindowSize shape;
   if (aspect == AspectRatio::kAuto) {
-    const MonitorInfo display = MonitorForSetting(std::atoi(PlayerSettingText("monitor").c_str()));
-    shape = AutoAspectShape(fullscreen.value_or(PlayerSettingText(kFullscreenKey) == "true"),
+    const MonitorInfo display = MonitorForSetting(std::atoi(SettingText("monitor").c_str()));
+    shape = AutoAspectShape(fullscreen.value_or(SettingText(kFullscreenKey) == "true"),
                             {display.width, display.height},
-                            {std::atoi(PlayerSettingText("window_width").c_str()),
-                             std::atoi(PlayerSettingText("window_height").c_str())});
+                            {std::atoi(SettingText("window_width").c_str()),
+                             std::atoi(SettingText("window_height").c_str())});
   }
   g_active_canvas_width.store(CanvasWidth(aspect, shape), std::memory_order_relaxed);
   g_active_original_picture.store(IsOriginalPicture(aspect, shape), std::memory_order_relaxed);
@@ -683,7 +654,7 @@ void ApplyGraphicsAdapter(rex::SettingLayer layer) {
 void GameSettings::MarkWindowCreated() {
   window_created_.clear();
   for (const std::string& key : kWindowKeys) {
-    window_created_[key] = PlayerSettingText(key);
+    window_created_[key] = SettingText(key);
   }
 }
 

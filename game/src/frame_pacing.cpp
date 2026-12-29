@@ -82,6 +82,9 @@ bool g_logged_agreed = false;
 uint32_t g_seen_session = 0;
 uint64_t g_seen_partner = 0;
 bool g_was_lockstep = false;
+bool g_was_variable_step = false;
+// The device holds the shortened present interval, so 30 has to put the title's own back.
+std::atomic<bool> g_interval_shortened{false};
 std::atomic<bool> g_lockstep{false};
 crackdown::coop::Agreement g_agreement;
 int g_session_rate = crackdown::coop::kSharedRate;
@@ -316,10 +319,12 @@ void crackdown::hooks::FrameLoop(PPCContext& ctx, uint8_t* base, GuestFunction o
     crackdown::lockstep::ApplyCoopTiming(base, crackdown::Layout(), g_session_rate);
   } else if (HighFrameRate(g_session_rate)) {
     SelectVariableStep(base, g_session_rate);
-  } else if (g_was_lockstep) {
+  } else if (g_was_lockstep || g_was_variable_step) {
+    // At 30 a leftover variable step publishes 0 ms frames, which turn the camera and the audio listener NaN.
     crackdown::lockstep::ApplyShippedTiming(base, crackdown::Layout());
   }
   g_was_lockstep = lockstep;
+  g_was_variable_step = !lockstep && HighFrameRate(g_session_rate);
   crackdown::UpdateButtonGlyphs(base);
   crackdown::NoteGuestFrame();
   crackdown::PumpOnlineNetwork();
@@ -391,7 +396,9 @@ void crackdown::hooks::FrameTimer(PPCContext& ctx, uint8_t* base, GuestFunction 
 
 // D3D present interval setter: r3 = device, r4 = D3DPRESENT_INTERVAL value.
 void crackdown::hooks::PresentInterval(PPCContext& ctx, uint8_t* base, GuestFunction original) {
-  ctx.r4.u64 = TitlePresentInterval(ctx.r4.u32);
+  const uint32_t interval = ctx.r4.u32;
+  ctx.r4.u64 = TitlePresentInterval(interval);
+  g_interval_shortened.store(ctx.r4.u32 != interval, std::memory_order_relaxed);
   original(ctx, base);
 }
 
@@ -401,6 +408,9 @@ void crackdown::hooks::SwapPacket(PPCContext& ctx, uint8_t* base, GuestFunction 
   const uint32_t interval = LoadGuest32(base, field);
   if (const uint32_t wanted = TitlePresentInterval(interval); wanted != interval) {
     StoreGuest32(base, field, wanted);
+    g_interval_shortened.store(true, std::memory_order_relaxed);
+  } else if (!HighFrameRate(PresentationFrameRate()) && g_interval_shortened.exchange(false)) {
+    StoreGuest32(base, field, kOriginalPresentInterval);
   }
   original(ctx, base);
 }

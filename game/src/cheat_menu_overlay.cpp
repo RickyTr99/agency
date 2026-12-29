@@ -13,7 +13,7 @@
 #include "cheats.h"
 #include "controller_glyphs.h"
 #include "frame_counter.h"
-#include "launcher_l10n.h"
+#include "l10n.h"
 #include "overlay_theme.h"
 #include "settings.h"
 #include "window_host.h"

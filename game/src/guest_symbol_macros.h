@@ -1,9 +1,7 @@
 #pragma once
 
-// Each recompiled guest is built with its own crackdown_guest_symbols.h, which renames the guest's functions and image
-// tables by macro (cmake/crackdown_guests.cmake writes it). These definitions replace the generated ones so the
-// __imp__ half of a function follows that rename; the kernel imports (__imp__Name) are left alone.
-// cmake/crackdown_guests.cmake checks the generated header still defines these two macros as written here.
+// These definitions replace the ones of the generated code (crackdown_pch.h): every function stays in a section of its
+// own, and the hooks (guest_binding.h) can name a function from its address.
 
 #define CRACKDOWN_GUEST_JOIN_(a, b) a##b
 #define CRACKDOWN_GUEST_JOIN(a, b) CRACKDOWN_GUEST_JOIN_(a, b)

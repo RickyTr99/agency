@@ -25,7 +25,7 @@
 #include "guest_image.h"
 #include "guest_memory.h"
 #include "invite_ui.h"
-#include "launcher_l10n.h"
+#include "l10n.h"
 #include "live_calls.h"
 #include "online_bridge.h"
 #include "online_log.h"

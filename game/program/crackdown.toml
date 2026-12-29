@@ -20,3 +20,10 @@ ui.monitor = 1
 hid.mnk_mouse = true
 hid.keybind_right_trigger = "E,O,LMB"
 hid.keybind_left_trigger = "Q,I,RMB"
+
+# As on the Xbox 360: about half the power of 60.
+crackdown.frame_rate = 30
+# Handhelds drop the center channel of 5.1, where the game puts most of its sounds.
+apu.force_stereo = true
+# Lines of the native renderer in quarters of 720p: 6 is 1080p.
+gpu.xenos.native_scale = 6

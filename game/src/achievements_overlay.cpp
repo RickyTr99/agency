@@ -13,8 +13,8 @@
 
 #include "achievements_overlay_rules.h"
 #include "controller_glyphs.h"
-#include "launcher_achievements.h"
-#include "launcher_l10n.h"
+#include "achievement_entries.h"
+#include "l10n.h"
 #include "window_host.h"
 
 namespace crackdown {

@@ -32,9 +32,7 @@
 #include "crash_dump.h"
 #include "crash_report.h"
 #include "dpi.h"
-#include "launcher_transition.h"
 #include "log_path.h"
-#include "relaunch_command.h"
 #include "renderer_setting.h"
 #include "session_log.h"
 #include "setting_access.h"
@@ -248,7 +246,7 @@ std::filesystem::path NextLogFile(const std::filesystem::path& folder, std::stri
 }
 
 const char* ArchitectureName() {
-#if defined(_M_ARM64)
+#if defined(_M_ARM64) || defined(__aarch64__)
   return "arm64";
 #elif defined(_M_X64) || defined(__x86_64__)
   return "x86-64";
@@ -282,33 +280,6 @@ void InstallCrashReports(const std::filesystem::path& log_file) {
 void ShutdownCrashReports() {
 #if defined(_WIN32)
   ShutdownCrashDumpSupport();
-#endif
-}
-
-UiFontFiles FindUiFonts() {
-#if defined(_WIN32)
-  wchar_t windows[MAX_PATH];
-  const UINT length = GetWindowsDirectoryW(windows, MAX_PATH);
-  const std::filesystem::path fonts =
-      std::filesystem::path(length ? std::wstring(windows, length) : std::wstring(L"C:\\Windows")) / L"Fonts";
-  return {fonts / "segoeui.ttf", fonts / "seguisb.ttf", fonts / "segoeuib.ttf"};
-#else
-  for (const FontFamily& family : kFontFamilies) {
-    std::error_code ec;
-    if (std::filesystem::exists(family.regular, ec)) {
-      return {family.regular, family.semibold ? family.semibold : family.bold, family.bold};
-    }
-  }
-  return {};
-#endif
-}
-
-bool ShiftHeld() {
-#if defined(_WIN32)
-  return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-#else
-  SDL_PumpEvents();
-  return (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
 #endif
 }
 
@@ -382,14 +353,6 @@ void SetApplicationId() {}
 
 void ShowFatalMessage(const std::string& text) {
   MessageBoxA(nullptr, text.c_str(), kWindowTitle, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
-}
-
-void RunLauncherWithoutGraphics(const GraphicsFallbackInfo& info) {
-  if (g_error_ui_active.exchange(true, std::memory_order_acq_rel)) {
-    return;
-  }
-  ShowFatalMessage(info.error_report.empty() ? std::string(kGraphicsUnavailableText) : info.error_report);
-  g_error_ui_active.store(false, std::memory_order_release);
 }
 
 bool GraphicalSessionAvailable() {
@@ -482,17 +445,6 @@ void RequestPreShowStartupCloak(bool enable) {
   }
 }
 
-void CompleteLauncherHandoff(void* native_handle) {
-  const HWND window = static_cast<HWND>(native_handle);
-  if (!window || !IsWindow(window)) {
-    return;
-  }
-  if (IsIconic(window)) {
-    ShowWindow(window, SW_SHOWNORMAL);
-  }
-  SetForegroundWindow(window);
-}
-
 void InstallPreShowPlacement(const PreShowPlan& plan, const WindowPlacement& saved) {
   // The startup cloak request may have installed the hook already; the plan still has to reach it.
   g_plan = plan;
@@ -530,34 +482,6 @@ void CheckWindowDisplay(void* native_window, int monitor) {
     REXLOG_WARN("Window opened on the display at ({}, {}), but monitor setting {} names ({}, {})",
                 actual.rcMonitor.left, actual.rcMonitor.top, monitor, expected.left, expected.top);
   }
-}
-
-bool RelaunchSelf(std::wstring_view extra_args) {
-  BeginSessionLogHandoff();
-  std::wstring command_line = GetCommandLineW();
-  command_line += L' ';
-  command_line += extra_args;
-  command_line += L' ';
-  command_line += kLauncherHandoffWideArg;
-  wchar_t exe[MAX_PATH];
-  if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
-    CancelSessionLogHandoff();
-    return false;
-  }
-  STARTUPINFOW startup{};
-  startup.cb = sizeof(startup);
-  startup.dwFlags = STARTF_USESHOWWINDOW;
-  startup.wShowWindow = kHandoffShowCommand;
-  PROCESS_INFORMATION process{};
-  if (!CreateProcessW(exe, command_line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup,
-                      &process)) {
-    REXLOG_ERROR("Relaunch failed ({})", GetLastError());
-    CancelSessionLogHandoff();
-    return false;
-  }
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  return true;
 }
 
 #else
@@ -697,99 +621,13 @@ void DrawMessage(SDL_Window* window, const SoftwareText& text, const std::vector
   SDL_UpdateWindowSurface(window);
 }
 
-constexpr int kFallbackWidth = 640;
-constexpr int kFallbackHeight = 400;
-constexpr int kFallbackMargin = 24;
-constexpr int kFallbackHeaderHeight = 96;
-constexpr int kFallbackIconSize = 72;
-constexpr int kFallbackLargeScale = 2;
-constexpr int kFallbackRowStep = 34;
-constexpr int kFallbackLabelWidth = 120;
-constexpr Color kFallbackBackground{0x12, 0x16, 0x1e};
-constexpr Color kFallbackHeader{0x0e, 0x1a, 0x2c};
-constexpr Color kAccent{0x40, 0xa6, 0xf2};
-constexpr Color kAccentHover{0x70, 0xbe, 0xf6};
-constexpr Color kButton{0x2c, 0x34, 0x44};
-constexpr Color kButtonHover{0x3c, 0x48, 0x5c};
-constexpr Color kDimText{0x9a, 0xa4, 0xb4};
-constexpr Color kReadyText{0x5c, 0xc9, 0x6b};
-constexpr Color kWarningText{0xf2, 0xb1, 0x3a};
-constexpr Color kDarkText{0x0c, 0x12, 0x1c};
-
-enum class FallbackButton { kNone, kPlay, kQuit };
-
-constexpr SDL_Rect kPlayButton{kFallbackMargin, kFallbackHeight - 76, 200, 48};
-constexpr SDL_Rect kQuitButton{kFallbackMargin + 216, kFallbackHeight - 76, 140, 48};
-
-FallbackButton ButtonAt(float x, float y) {
-  const SDL_Point point{int(x), int(y)};
-  if (SDL_PointInRect(&point, &kPlayButton)) {
-    return FallbackButton::kPlay;
-  }
-  return SDL_PointInRect(&point, &kQuitButton) ? FallbackButton::kQuit : FallbackButton::kNone;
-}
-
-std::string FitToWidth(const SoftwareText& text, std::string value, int max_width) {
-  if (text.Width(value, 1) <= max_width) {
-    return value;
-  }
-  while (value.size() > 1 && text.Width("..." + value, 1) > max_width) {
-    value.erase(0, 1);
-  }
-  return "..." + value;
-}
-
-void DrawButton(SDL_Surface* surface, const SoftwareText& text, const SDL_Rect& rect, const char* label, bool primary,
-                bool hovered) {
-  const Color fill = primary ? (hovered ? kAccentHover : kAccent) : (hovered ? kButtonHover : kButton);
-  FillRect(surface, rect, fill);
-  const int width = text.Width(label, kFallbackLargeScale);
-  text.Draw(surface, label, rect.x + (rect.w - width) / 2, rect.y + (rect.h - text.Height(kFallbackLargeScale)) / 2,
-            kFallbackLargeScale, primary ? kDarkText : kText);
-}
-
-void DrawStatusRow(SDL_Surface* surface, const SoftwareText& text, int y, const char* label, const std::string& value,
-                   Color value_color) {
-  text.Draw(surface, label, kFallbackMargin, y, 1, kDimText);
-  text.Draw(surface, value, kFallbackMargin + kFallbackLabelWidth, y, 1, value_color);
-}
-
-void DrawLauncherWithoutGraphics(SDL_Window* window, const SoftwareText& text, SDL_Surface* icon,
-                                 const GraphicsFallbackInfo& info, FallbackButton hovered) {
-  SDL_Surface* surface = SDL_GetWindowSurface(window);
-  if (!surface) {
-    return;
-  }
-  FillRect(surface, {0, 0, surface->w, surface->h}, kFallbackBackground);
-  FillRect(surface, {0, 0, surface->w, kFallbackHeaderHeight}, kFallbackHeader);
-  FillRect(surface, {0, kFallbackHeaderHeight, surface->w, 3}, kAccent);
-  int title_x = kFallbackMargin;
-  if (icon) {
-    SDL_Rect target{kFallbackMargin, (kFallbackHeaderHeight - kFallbackIconSize) / 2, kFallbackIconSize,
-                    kFallbackIconSize};
-    SDL_BlitSurfaceScaled(icon, nullptr, surface, &target, SDL_SCALEMODE_LINEAR);
-    title_x += kFallbackIconSize + kFallbackMargin;
-  }
-  text.Draw(surface, "CRACKDOWN", title_x, 24, kFallbackLargeScale, kText);
-  text.Draw(surface, "RECOMPILED", title_x, 32 + text.Height(kFallbackLargeScale), kFallbackLargeScale, kAccent);
-
-  const int max_value_width = surface->w - 2 * kFallbackMargin - kFallbackLabelWidth;
-  int row_y = kFallbackHeaderHeight + 32;
-  DrawStatusRow(surface, text, row_y, "Game files", info.game_files_status,
-                info.game_files_ready ? kReadyText : kWarningText);
-  row_y += kFallbackRowStep;
-  DrawStatusRow(surface, text, row_y, "Folder", FitToWidth(text, info.game_dir, max_value_width), kDimText);
-  row_y += kFallbackRowStep;
-  DrawStatusRow(surface, text, row_y, "Graphics", "Vulkan setup required", kWarningText);
-
-  DrawButton(surface, text, kPlayButton, "PLAY", true, hovered == FallbackButton::kPlay);
-  DrawButton(surface, text, kQuitButton, "QUIT", false, hovered == FallbackButton::kQuit);
-  SDL_UpdateWindowSurface(window);
-}
-
 }  // namespace
 
 void ShowFatalMessage(const std::string& message) {
+#if defined(__ANDROID__)
+  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Crackdown", message.c_str(), nullptr);
+  return;
+#endif
   std::vector<std::string> lines = WrapLines(message);
   lines.emplace_back();
   lines.emplace_back("Press a key or click to close.");
@@ -825,6 +663,9 @@ void ShowFatalMessage(const std::string& message) {
 }
 
 bool GraphicalSessionAvailable() {
+#if defined(__ANDROID__)
+  return true;  // Android has one window, and the game already owns it.
+#endif
   SDL_Window* probe = SDL_CreateWindow(kWindowTitle, 64, 64, SDL_WINDOW_HIDDEN);
   if (probe) {
     SDL_DestroyWindow(probe);
@@ -839,63 +680,6 @@ bool GraphicalSessionAvailable() {
              stderr);
   REX_LOGGER().Flush();
   return false;
-}
-
-void RunLauncherWithoutGraphics(const GraphicsFallbackInfo& info) {
-  const SoftwareText text;
-  SDL_Window* window = SDL_CreateWindow(kWindowTitle, kFallbackWidth, kFallbackHeight, 0);
-  if (!window || !SDL_GetWindowSurface(window)) {
-    REXLOG_ERROR("Could not open the launcher window without graphics: {}", SDL_GetError());
-    SDL_DestroyWindow(window);
-    ShowFatalMessage(kGraphicsUnavailableText);
-    return;
-  }
-  SDL_Surface* icon = SDL_LoadPNG(Utf8(IconFile()).c_str());
-  if (icon) {
-    SDL_SetWindowIcon(window, icon);
-  }
-  FallbackButton hovered = FallbackButton::kNone;
-  DrawLauncherWithoutGraphics(window, text, icon, info, hovered);
-  for (bool open = true; open;) {
-    SDL_Event event;
-    if (!SDL_WaitEvent(&event)) {
-      break;
-    }
-    FallbackButton pressed = FallbackButton::kNone;
-    switch (event.type) {
-      case SDL_EVENT_QUIT:
-      case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-        open = false;
-        break;
-      case SDL_EVENT_KEY_DOWN:
-        if (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER) {
-          pressed = FallbackButton::kPlay;
-        }
-        break;
-      case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        pressed = ButtonAt(event.button.x, event.button.y);
-        break;
-      case SDL_EVENT_MOUSE_MOTION:
-        if (const FallbackButton over = ButtonAt(event.motion.x, event.motion.y); over != hovered) {
-          hovered = over;
-          DrawLauncherWithoutGraphics(window, text, icon, info, hovered);
-        }
-        break;
-      case SDL_EVENT_WINDOW_EXPOSED:
-        DrawLauncherWithoutGraphics(window, text, icon, info, hovered);
-        break;
-      default:
-        break;
-    }
-    if (pressed == FallbackButton::kQuit) {
-      open = false;
-    } else if (pressed == FallbackButton::kPlay) {
-      ShowFatalMessage(kGraphicsUnavailableText);
-      DrawLauncherWithoutGraphics(window, text, icon, info, hovered);
-    }
-  }
-  SDL_DestroySurface(icon);
-  SDL_DestroyWindow(window);
 }
 
 void ApplyWindowIcon() {
@@ -992,8 +776,6 @@ void SetWindowStartupCloak(void*, bool) {}
 
 void RequestPreShowStartupCloak(bool) {}
 
-void CompleteLauncherHandoff(void*) {}
-
 void InstallPreShowPlacement(const PreShowPlan&, const WindowPlacement&) {}
 
 std::optional<PreShowResult> TakePreShowResult() {
@@ -1002,40 +784,6 @@ std::optional<PreShowResult> TakePreShowResult() {
 
 // ListMonitors is SDL's own display order here, so the monitor setting always names the right display.
 void CheckWindowDisplay(void*, int) {}
-
-bool RelaunchSelf(std::wstring_view extra_args) {
-  BeginSessionLogHandoff();
-  std::vector<std::string> args;
-  std::ifstream cmdline("/proc/self/cmdline", std::ios::binary);
-  for (std::string arg; std::getline(cmdline, arg, '\0');) {
-    args.push_back(arg);
-  }
-  std::string extra;
-  for (const wchar_t c : extra_args) {
-    extra += char(c);  // ASCII flags
-  }
-  std::error_code ec;
-  const std::string self = std::filesystem::read_symlink("/proc/self/exe", ec).string();
-  std::optional<RelaunchCommand> command = MakeRelaunchCommand(std::move(args), std::getenv("APPIMAGE"), self, extra);
-  if (!command) {
-    REXLOG_ERROR("Relaunch failed: cannot read this process's command line");
-    CancelSessionLogHandoff();
-    return false;
-  }
-  std::vector<char*> argv;
-  for (std::string& arg : command->argv) {
-    argv.push_back(arg.data());
-  }
-  argv.push_back(nullptr);
-  pid_t pid = 0;
-  if (const int error = posix_spawn(&pid, command->executable.c_str(), nullptr, nullptr, argv.data(), environ);
-      error != 0) {
-    REXLOG_ERROR("Relaunch failed ({})", error);
-    CancelSessionLogHandoff();
-    return false;
-  }
-  return true;
-}
 
 #endif
 

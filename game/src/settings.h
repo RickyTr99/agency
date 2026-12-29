@@ -25,8 +25,6 @@ class CrackdownSettings : public rex::SettingOwner {
  public:
   CrackdownSettings() : SettingOwner("crackdown") {}
 
-  REX_SETTING(bool, launcher, true, "Show the launcher before the game starts (hold Shift at start to force it)");
-  REX_SETTING(bool, skip_launcher, false, "Skip the launcher once (set when the launcher restarts the game)");
   REX_SETTING(bool, skip_intro, false, "Start directly at the title screen");
   REX_SETTING(bool, free_aim, false, "Free Aim: LT aims without locking on to targets");
   REX_SETTING(bool, pc_driving, false, "PC-style driving: the driving keys replace their other bindings while driving");
@@ -58,17 +56,9 @@ class CrackdownSettings : public rex::SettingOwner {
               rex::Range{fov::kMinDegrees, fov::kMaxDegrees});
   REX_SETTING(std::string, language, "en-US",
               "Language of the game, the launcher and the overlays: en-US, pt-BR, fr-FR and so on");
-  REX_SETTING(rex::i32, launcher_x, 0, "Launcher window left edge, written by the launcher");
-  REX_SETTING(rex::i32, launcher_y, 0, "Launcher window top edge, written by the launcher");
-  REX_SETTING(rex::i32, launcher_width, 0, "Launcher window restored width, written by the launcher");
-  REX_SETTING(rex::i32, launcher_height, 0, "Launcher window restored height, written by the launcher");
-  REX_SETTING(bool, launcher_maximized, false, "Launcher window was maximized when closed");
-  REX_SETTING(bool, launcher_fullscreen, false, "Launcher was left in its own F11 fullscreen, written by the launcher");
   REX_SETTING(std::string, window_size_units, "",
               "Units of ui.window_width and ui.window_height: physical, or empty for the old logical pixels that the "
               "next start converts");
-  REX_SETTING(bool, launcher_handoff, false, "Process was started via a launcher-to-game handoff");
-  REX_SETTING(rex::i32, relaunch_attempt, 0, "Bounded relaunch attempt counter to prevent relaunch loops");
   REX_SETTING(bool, sharp_hud_text, true,
               "Redraw the HUD's Latin text from Arial at the render resolution; off enlarges the game's own glyphs");
   REX_SETTING(std::string, button_prompts, "auto", "Controller button prompts: auto, xbox or playstation",
@@ -145,11 +135,6 @@ UiFit ActiveUiFit();
 // Converts a player file's Window size from logical to physical pixels once; see MigrateWindowSizeUnits.
 void MigrateWindowSizeSetting(const std::filesystem::path& path);
 
-// Keeps the player's fullscreen, window size and monitor settings before the launcher sets its own window's.
-void RememberPlayerWindow();
-// The player's value of a setting, which for the window settings is the one RememberPlayerWindow kept.
-std::string PlayerSettingText(std::string_view key);
-
 // Makes the backend's render target path the host one when Internal render resolution is below 100%. The path is
 // init-only, so call it while the app configures.
 void ApplyInternalRenderPath(rex::SettingLayer layer = rex::SettingLayer::kRuntime);
@@ -163,10 +148,6 @@ void ApplyGraphicsAdapter(rex::SettingLayer layer = rex::SettingLayer::kRuntime)
 // Shrinks the requested client size, physical pixels, until it and the window frame fit the work area of the display
 // the `monitor` setting names. Call before the window exists.
 void FitWindowToDisplay();
-
-// The launcher window placement loaded from the player file.
-WindowPlacement SavedLauncherPlacement();
-bool SavedLauncherFullscreen();
 
 // Edits stay pending until Save() or Apply(), so nothing reaches the window while the launcher is open.
 class GameSettings final : public trg::SettingsStore {

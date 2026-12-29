@@ -1,5 +1,13 @@
 # Manual analysis fixes for Crackdown (default.xex, title 4D5307DC).
 
+# The exact forms are slow on ARM64: in the city the audio threads fall behind and the sound breaks up.
+[vector_math]
+vmaddfp = "fast"
+vnmsubfp = "fast"
+vmsum3fp128 = "fast"
+vmsum4fp128 = "fast"
+vrsqrtefp = "fast"
+
 [functions]
 # Branch targets the analyzer does not reach; codegen Validate fails without them.
 0x8252FD70 = {}

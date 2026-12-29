@@ -218,7 +218,11 @@ std::vector<VulkanDeviceRecord> EnumerateVulkanDevices(const char* library_name)
   return devices;
 }
 
+#if defined(__ANDROID__)
+constexpr char kVulkanLoader[] = "libvulkan.so";
+#else
 constexpr char kVulkanLoader[] = "libvulkan.so.1";
+#endif
 
 }  // namespace
 

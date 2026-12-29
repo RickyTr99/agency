@@ -15,7 +15,7 @@
 #include "guest_hooks.h"
 #include "guest_layout.h"
 #include "guest_memory.h"
-#include "launcher_l10n.h"
+#include "l10n.h"
 #include "main_menu_quit_state.h"
 
 namespace crackdown::main_menu_quit {

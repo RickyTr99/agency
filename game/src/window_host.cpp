@@ -22,7 +22,6 @@
 #include "cursor_hider.h"
 #include "input_focus.h"
 #include "keybinds.h"
-#include "launcher.h"
 #include "mouse_look.h"
 #include "platform.h"
 #include "setting_access.h"
@@ -192,11 +191,6 @@ class WindowHost final : public rex::ui::IUIEventListener {
     UpdateCursor();
   }
 
-  void SetLauncherOpen(bool open) {
-    launcher_open_ = open;
-    UpdateInputBlock();
-  }
-
   void OnUIEvent(const rex::ui::UIEvent& event) override {
     using Type = rex::ui::UIEvent::Type;
     switch (event.GetType()) {
@@ -207,21 +201,9 @@ class WindowHost final : public rex::ui::IUIEventListener {
         break;
       case Type::kResize:
         ApplyPendingWindowedRect();
-        crackdown::NotifyLauncherWindowResized();
         break;
       case Type::kFocus:
         OnFocus(ui_->IsFocused());
-        break;
-      case Type::kMinimized:
-        crackdown::NotifyLauncherWindowMinimized(true);
-        break;
-      case Type::kRestored:
-        crackdown::NotifyLauncherWindowMinimized(false);
-        break;
-      case Type::kFileDrop:
-        if (const auto* drop = event.As<rex::ui::FileDropEvent>()) {
-          crackdown::LauncherFileDropped(drop->GetFilename());
-        }
         break;
       default:
         break;
@@ -356,7 +338,7 @@ class WindowHost final : public rex::ui::IUIEventListener {
     if (!input_) {
       return;
     }
-    const bool want = !g_input_focus.accepted() || launcher_open_;
+    const bool want = !g_input_focus.accepted();
     if (want && !block_held_) {
       input_->AcquireUIBlock();
       block_held_ = true;
@@ -448,7 +430,6 @@ class WindowHost final : public rex::ui::IUIEventListener {
   float last_x_ = 0.0f;
   float last_y_ = 0.0f;
   bool has_position_ = false;
-  bool launcher_open_ = false;
   bool block_held_ = false;
   std::atomic<bool> active_{false};
   std::mutex filters_mutex_;
@@ -487,8 +468,6 @@ void SetCursorOverlayOpen(bool open) { window_host.SetOverlayOpen(open); }
 void PushCursorOverlay() { window_host.PushOverlay(); }
 
 void PopCursorOverlay() { window_host.PopOverlay(); }
-
-void SetGameInputGate(bool launcher_open) { window_host.SetLauncherOpen(launcher_open); }
 
 bool LocalInputAccepted() { return g_input_focus.accepted(); }
 

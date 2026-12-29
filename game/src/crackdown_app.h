@@ -25,9 +25,8 @@
 #include <rex/ui/ui_system.h>
 #include <rex/version.h>
 
-#include <trg/game_helpers.h>
-
 #include "achievements_input.h"
+#include "achievement_catalog.h"
 #include "achievements_overlay.h"
 #include "active_log.h"
 #include "aspect_ratio.h"
@@ -46,6 +45,7 @@
 #include "frame_timing.h"
 #include "free_aim.h"
 #include "game_files.h"
+#include "game_pause.h"
 #include "glyph_overlay.h"
 #include "localization/localization_overlay.h"
 #include "localization/online_names.h"
@@ -59,10 +59,6 @@
 #include "internal_render_scale.h"
 #include "language_setting.h"
 #include "title_language.h"
-#include "launcher.h"
-#include "launcher_pacing.h"
-#include "launcher_startup.h"
-#include "launcher_transition.h"
 #include "lifecycle.h"
 #include "log_filter.h"
 #include "log_path.h"
@@ -75,7 +71,7 @@
 #include "invite_ui.h"
 #include "cheat_menu_rules.h"
 #include "field_of_view.h"
-#include "launcher_l10n.h"
+#include "l10n.h"
 #include "notice_overlay.h"
 #include "ping_overlay.h"
 #include "orb_map.h"
@@ -141,33 +137,23 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
   }
 
  private:
-  enum class LauncherChoice { kNone, kPlay, kRestart, kQuit };
-
   CrackdownApp(rex::kernel::RecompiledModule& code, crackdown::StartupSelection startup, const rex::CLIArgList& args)
       : TitleApp("crackdown", code), startup_(std::move(startup)), args_(args) {}
 
-  // The launcher runs first, before the title is loaded, and chooses what the process does next.
+  // The app's menu installs the game files and its packs, so anything missing here can only be reported.
   void RunSession() {
-    if (show_launcher_) {
-      OpenLauncher();
-      while (launcher_choice_ == LauncherChoice::kNone && RunFrame()) {
-      }
-      RunFrame();
-      launcher_open_ = false;
-      SetGameInputGate(false);
-      SetCursorOverlayOpen(false);
-      switch (launcher_choice_) {
-        case LauncherChoice::kPlay:
-          game_settings_.Apply();
-          crackdown::ApplyDetailedLogging();
-          game_settings_.ApplyDisplayMode();
-          break;
-        case LauncherChoice::kRestart:
-          return;
-        default:
-          crackdown::GlobalLifecycle().RecordExit(crackdown::ExitClassification::kLauncherQuit);
-          return;
-      }
+    std::string problem;
+    if (const crackdown::GameFiles files = crackdown::CheckGameFiles(GameRoot()); files.state != crackdown::GameFiles::kReady) {
+      REXLOG_ERROR("Game files not ready: {}", files.detail);
+      problem = "The game files are missing or incomplete. Install them again from the app's menu.";
+    } else if (startup_.save_switch.blocks_play()) {
+      problem = crackdown::DescribeSaveSwitch(startup_.save_switch);
+    } else if (crackdown::content::UnsafeContent(startup_.content)) {
+      problem = "An installed pack needs Title Update 6, which this version does not have.";
+    }
+    if (!problem.empty()) {
+      crackdown::ShowFatalMessage(problem);
+      return;
     }
     (void)crackdown::ApplyRuntimeLanguage(GameRoot(), rex::SettingLayer::kRuntime);
     crackdown::GlobalLifecycle().SetStartupPhase(crackdown::StartupPhase::kGuestExecution);
@@ -235,7 +221,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
     derived_settings_ = rex::Bind([this](const auto&...) { ApplyDerivedSettings(); }, crackdown::Settings().aspect_ratio,
                                   crackdown::Settings().graphics_adapter, crackdown::Settings().resolution_scale,
                                   crackdown::Settings().language, crackdown::Settings().msaa_mode);
-    // The launcher picks the frame rate after the runtime is up, and the backend reads the wait every frame.
+    // The frame rate can change while the game runs, and the backend reads the wait every frame.
     shader_wait_ = crackdown::Settings().frame_rate.Bind([](const rex::i32&) { ApplyShaderWait(); });
 
     crackdown::ApplyDetailedLogging();
@@ -246,35 +232,22 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
       crackdown::InstallCrashReports();
     }
 
-    const std::filesystem::path game_root = GameRoot();
-    show_launcher_ = crackdown::ShouldShowLauncher(game_root, !crackdown::content::UnsafeContent(startup_.content));
-    if (show_launcher_) {
-      crackdown::PrepareLauncherWindow();
-    } else {
-      crackdown::RequestPreShowStartupCloak(false);
-    }
+    crackdown::RequestPreShowStartupCloak(false);
     crackdown::FitWindowToDisplay();
     return rex::Ok();
   }
 
   rex::Result<void> OnInit() override {
     crackdown::GlobalLifecycle().SetStartupPhase(crackdown::StartupPhase::kLoggingInit);
-    startup_stages_.Start(crackdown::NowMonotonicNs());
-    startup_stages_.Mark(crackdown::StartupStage::kSettingsReady, crackdown::NowMonotonicNs());
     rex::ui::IUISystem& ui = GetUI();
     if (!ui.HasWindow() || !crackdown::GraphicalSessionAvailable()) {
       crackdown::GlobalLifecycle().RecordStartupFailure(crackdown::StartupPhase::kGraphicsInit,
                                                         "No usable graphical display session");
-      startup_stages_.Fail(crackdown::StartupStage::kRendererInitStarted, crackdown::NowMonotonicNs(),
-                           "No usable graphical display session");
       REXLOG_ERROR("STARTUP FAILURE (graphics_init): No usable graphical display session");
       REX_LOGGER().Flush();
-      crackdown::RunLauncherWithoutGraphics(DescribeGameFiles("No usable graphical display session", false));
       error_shown_ = true;
       return std::unexpected(rex::Error(rex::ErrorCategory::kRuntime, "No usable graphical display session"));
     }
-    startup_stages_.Mark(crackdown::StartupStage::kRendererInitCompleted, crackdown::NowMonotonicNs());
-    startup_stages_.Mark(crackdown::StartupStage::kWindowCreated, crackdown::NowMonotonicNs());
     crackdown::RecordGpuTimelineEvent("Presentation initialized");
     // The SDK reads its style on the UI thread while it builds a frame.
     ui.PostTask([&ui] { ui.GetStyle() = crackdown::CrackdownOverlayStyle(ui.GetStyle()); });
@@ -315,19 +288,10 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
     game_settings_.CaptureLateRegistered();
 
     void* handle = WindowNativeHandle(ui);
-    (void)crackdown::Settings().skip_launcher.Reset();
-    if (crackdown::Settings().launcher_handoff.Get()) {
-      (void)crackdown::Settings().launcher_handoff.Reset();
-      crackdown::CompleteLauncherHandoff(handle);
-    }
-    if (!show_launcher_ && crackdown::ShiftHeldAfterWindowOpened()) {
-      show_launcher_ = true;
-    }
     crackdown::SetWindowStartupCloak(handle, false);
     crackdown::ApplyWindowIcon();
 
     listener_guard_ = ui.AddEventListener(*this);
-    crackdown::LoadLauncherFonts(&ui.GetFonts(), WindowContentScale(ui));
     AttachWindowHost(ui, GetInput(), [this] { ToggleWindowMode(); });
     crackdown::AttachFrameRate(
         {[this] {
@@ -361,7 +325,11 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
     crackdown::RecordStartupStep("title_loaded", "Title image loaded and recompiled functions registered");
     TeardownTitleUi();
     REXLOG_INFO("Gameplay: guest main thread starting");
+    crackdown::SetGamePauseHandler([&title](bool paused) { title.SetAudioPaused(paused); });
     LogInstalledContent(title);
+#if defined(__ANDROID__)
+    crackdown::ExportAchievements(title, UserRoot() / "achievements");
+#endif
     MountCacheDevice(title.GetFileSystem(), UserRoot());
     crackdown::InstallCrashDiagnostics(title.GetMembase().GetBase());
     crackdown::LogLocalizationDiagnostics(GameRoot(), crackdown::content::kTitleId, crackdown::content::kMediaId,
@@ -394,6 +362,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
   void OnShutdown() override {
     crackdown::GlobalLifecycle().SetStartupPhase(crackdown::StartupPhase::kShutdown);
     crackdown::StopHangWatchdog();
+    crackdown::SetGamePauseHandler({});
     crackdown::StopOnlineNetwork();
     TeardownTitleUi();
     crackdown::input_context::Uninstall();
@@ -404,7 +373,6 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
     crackdown::DestroyPingOverlay();
     crackdown::DestroyNoticeOverlay();
     crackdown::orb_map::DestroyOverlay();
-    launcher_guard_ = {};
     listener_guard_ = {};
   }
 
@@ -419,7 +387,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
       REXLOG_ERROR("STARTUP FAILURE (graphics_init): {}", message);
       REX_LOGGER().Flush();
       crackdown::GlobalLifecycle().RecordStartupFailure(crackdown::StartupPhase::kGraphicsInit, std::string(message));
-      crackdown::RunLauncherWithoutGraphics(DescribeGameFiles(message, message.contains("selects no graphics driver")));
+      crackdown::ShowFatalMessage("Crackdown could not initialize the graphics renderer.\n\n" + std::string(message));
       return;
     }
     TitleApp::ReportError(message);
@@ -442,59 +410,24 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
   void OnUIEvent(const rex::ui::UIEvent& event) override {
     using Type = rex::ui::UIEvent::Type;
     switch (event.GetType()) {
-      case Type::kDPIChanged:
-        crackdown::UpdateLauncherFonts(WindowContentScale(GetUI()));
-        break;
       case Type::kClosing:
-        if (launcher_open_) {
-          crackdown::FlushLauncherPlacement();
-        }
         crackdown::GlobalLifecycle().RecordExit(crackdown::ExitClassification::kWindowClose);
         BeginShutdown();
         break;
+#if defined(__ANDROID__)
+      case Type::kMinimized:
+        crackdown::SetGamePaused(crackdown::PauseReason::kBackground, true);
+        break;
+      case Type::kRestored:
+        crackdown::SetGamePaused(crackdown::PauseReason::kBackground, false);
+        break;
+#endif
       default:
         break;
     }
   }
 
  private:
-  void OpenLauncher() {
-    crackdown::GlobalLifecycle().SetStartupPhase(crackdown::StartupPhase::kLauncherUi);
-    crackdown::RecordStartupStep("launcher_ui", "Launcher shown");
-    REXLOG_INFO("Launcher shown");
-    launcher_open_ = true;
-    SetGameInputGate(true);
-    SetCursorOverlayOpen(true);
-    const std::filesystem::path user_root = UserRoot();
-    GetUI().AddDialog(crackdown::CreateLauncher(
-        GetUI(),
-        {GameRoot(), user_root, crackdown::PlayerSettingsPath(user_root), LogsDir(user_root), startup_.user_data.outcome,
-         SaveSwitchError()},
-        game_settings_, {nullptr}, MakeLauncherCallbacks()));
-  }
-
-  crackdown::LauncherCallbacks MakeLauncherCallbacks() {
-    crackdown::LauncherCallbacks callbacks;
-    callbacks.play = [this] { launcher_choice_ = LauncherChoice::kPlay; };
-    // Settings the runtime reads at startup take effect only in a new process.
-    callbacks.window_changed = [this] { return game_settings_.WindowChanged() || game_settings_.RuntimeChanged(); };
-    callbacks.restart = [this] {
-      if (!relaunch_guard_.TryReserveRelaunch()) {
-        REXLOG_WARN("Relaunch blocked: bounded relaunch attempt limit ({}) reached", crackdown::kMaxRelaunchAttempts);
-        return false;
-      }
-      crackdown::GlobalLifecycle().RecordExit(crackdown::ExitClassification::kSettingsRelaunch);
-      if (!crackdown::RelaunchSelf(L"--crackdown_skip_launcher=true")) {
-        relaunch_guard_.CancelFailedRelaunch();
-        return false;
-      }
-      launcher_choice_ = LauncherChoice::kRestart;
-      return true;
-    };
-    callbacks.quit = [this] { launcher_choice_ = LauncherChoice::kQuit; };
-    return callbacks;
-  }
-
   void RequestHardExitFromUIThread() {
     crackdown::GlobalLifecycle().RecordExit(crackdown::ExitClassification::kInGameQuit);
     GetUI().PostTask([this] { BeginShutdown(); });
@@ -506,6 +439,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
       return;
     }
     REXLOG_INFO("Shutdown requested.");
+    crackdown::EndGamePauses();
     std::thread([] {
       std::this_thread::sleep_for(kShutdownWatchdog);
       REXLOG_ERROR("Shutdown did not finish within {} s; exiting.", kShutdownWatchdog.count());
@@ -678,10 +612,6 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
     return GetTitleRuntime().GetTitlePaths().game_root.Get();
   }
 
-  std::string SaveSwitchError() const {
-    return startup_.save_switch.blocks_play() ? crackdown::DescribeSaveSwitch(startup_.save_switch) : std::string();
-  }
-
   void LogInstalledContent(rex::kernel::TitleRuntime& title) {
     for (const std::string& line : crackdown::DescribeInstalledContent(
              crackdown::ListInstalledDlc(UserRoot()), crackdown::RunningBuild(),
@@ -715,7 +645,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
   }
 
   void ToggleAchievements() {
-    if (launcher_open_ || cheat_menu_) {
+    if (cheat_menu_) {
       return;
     }
     if (achievements_) {
@@ -759,7 +689,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
         OpenCheatMenu();
         break;
       case crackdown::cheats::MenuKeyAction::OnlineHint:
-        if (launcher_open_ || achievements_ || guide_ || !GetTitleRuntime().IsLoaded()) {
+        if (achievements_ || guide_ || !GetTitleRuntime().IsLoaded()) {
           break;
         }
         crackdown::ShowNotice(crackdown::Tr(crackdown::cheats::kOnlineLockoutText));
@@ -768,7 +698,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
   }
 
   void OpenCheatMenu() {
-    if (launcher_open_ || achievements_ || guide_ || !GetTitleRuntime().IsLoaded()) {
+    if (achievements_ || guide_ || !GetTitleRuntime().IsLoaded()) {
       return;
     }
     crackdown::cheats::SetMenuInputOpen(true);
@@ -791,7 +721,7 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
 
   // The Guide shares the cheat menu's input gate, so at most one of them, or the achievements list, is open.
   bool OpenGuide(const crackdown::GuideFocus& focus) {
-    if (launcher_open_ || achievements_ || cheat_menu_ || guide_ || !GetTitleRuntime().IsLoaded()) {
+    if (achievements_ || cheat_menu_ || guide_ || !GetTitleRuntime().IsLoaded()) {
       return false;
     }
     crackdown::cheats::SetMenuInputOpen(true);
@@ -826,37 +756,6 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
     const std::filesystem::path port_folder = crackdown::PortFolder();
     return crackdown::LogsFolder(port_folder, user_data_root, crackdown::ActiveLogFile(),
                                  port_folder != rex::platform::GetExecutableFolder());
-  }
-
-  crackdown::GraphicsFallbackInfo DescribeGameFiles(std::string_view failure_detail = {},
-                                                    bool plugin_missing = false) {
-    const std::filesystem::path game_root = GameRoot();
-    crackdown::GraphicsFallbackInfo info;
-    info.game_dir = crackdown::Utf8(game_root);
-    switch (crackdown::CheckGameFiles(game_root).state) {
-      case crackdown::GameFiles::kReady:
-        info.game_files_status = "Ready";
-        info.game_files_ready = true;
-        break;
-      case crackdown::GameFiles::kUnsupported:
-        info.game_files_status = "Unsupported version";
-        info.game_files_ready = false;
-        break;
-      default:
-        info.game_files_status = "Setup required";
-        info.game_files_ready = false;
-        break;
-    }
-    crackdown::StartupErrorContext err;
-    err.what_failed = "Crackdown could not initialize the graphics renderer.";
-    err.backend = crackdown::GraphicsBackendName();
-    err.configured_gpu = crackdown::Settings().graphics_adapter.Get();
-    err.gpu_plugin_missing = plugin_missing;
-    err.gpu_plugin_detail = std::string(failure_detail);
-    err.compatible_gpu_found = !plugin_missing && !crackdown::ListGraphicsAdapters().empty();
-    err.redacted_logs_hint = crackdown::RedactSensitivePath(crackdown::Utf8(LogsDir(UserRoot())));
-    info.error_report = crackdown::FormatStartupErrorReport(err);
-    return info;
   }
 
   // F11 changes the window at once and keeps the choice as the player's Display mode for the next start.
@@ -922,7 +821,6 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
   rex::ScopeGuard derived_settings_;
   rex::ScopeGuard shader_wait_;
   rex::ScopeGuard listener_guard_;
-  rex::ScopeGuard launcher_guard_;
   rex::ScopeGuard achievements_guard_;
   rex::ScopeGuard cheat_menu_guard_;
   rex::ScopeGuard guide_guard_;
@@ -931,11 +829,6 @@ class CrackdownApp final : public rex::app::TitleApp, private rex::ui::IUIEventL
   std::unique_ptr<crackdown::GuideOverlay> guide_;
   std::unique_ptr<crackdown::CheatMenuKey> cheat_menu_key_;
   std::unique_ptr<crackdown::CheatMenuKey> achievements_key_;
-  crackdown::StartupStageTracker startup_stages_;
-  crackdown::RelaunchLoopGuard relaunch_guard_;
-  LauncherChoice launcher_choice_ = LauncherChoice::kNone;
-  bool show_launcher_ = false;
-  bool launcher_open_ = false;
   bool settings_registered_ = false;
   bool error_shown_ = false;
   std::atomic<bool> shutdown_started_ = false;

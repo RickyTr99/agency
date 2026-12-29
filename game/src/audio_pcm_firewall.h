@@ -59,4 +59,20 @@ inline void SanitizeBigEndianPcm(uint8_t* bytes, size_t sample_count, PcmFirewal
   if (counts.Replaced() != replaced_before) ++counts.sanitized_frames;
 }
 
+// Mutes invalid big-endian float32 samples in place and returns how many there were. Loud but valid samples are kept:
+// this is for audio that is still being mixed.
+inline size_t MuteInvalidBigEndianPcm(uint8_t* bytes, size_t sample_count) {
+  constexpr float kAbsurd = 1.0e6f;
+  size_t muted = 0;
+  for (size_t i = 0; i < sample_count; ++i) {
+    uint8_t* slot = bytes + i * sizeof(uint32_t);
+    uint32_t word;
+    std::memcpy(&word, slot, sizeof(word));
+    if (std::fabs(std::bit_cast<float>(std::byteswap(word))) < kAbsurd) continue;
+    std::memset(slot, 0, sizeof(word));
+    ++muted;
+  }
+  return muted;
+}
+
 }  // namespace crackdown

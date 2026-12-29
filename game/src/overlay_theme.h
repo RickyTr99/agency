@@ -2,13 +2,12 @@
 
 #include <imgui.h>
 #include <rex/ui/style.h>
-#include <trg/launcher.h>
 
 #include "agency_accent.h"
 
 namespace crackdown {
 
-// The Agency's HUD blue and the blues the launcher builds around it.
+// The Agency's HUD blue and the blues built around it.
 inline constexpr ImVec4 kAgencyAccent = ImVec4(kAccentRed, kAccentGreen, kAccentBlue, 1.0f);
 inline constexpr ImVec4 kAgencyAction = ImVec4(0.11f, 0.45f, 0.84f, 1.0f);
 inline constexpr ImVec4 kAgencyLink = ImVec4(0.36f, 0.72f, 1.0f, 1.0f);
@@ -16,12 +15,29 @@ inline constexpr ImVec4 kAgencyDeepBlue = ImVec4(0.07f, 0.18f, 0.35f, 1.0f);
 // Background of the overlays drawn over the game: the launcher's navy, slightly see-through.
 inline constexpr ImVec4 kOverlayPanel = ImVec4(0.04f, 0.05f, 0.11f, 0.94f);
 
-inline trg::Theme CrackdownTheme() {
-  trg::Theme theme = trg::Theme::Midnight().WithAccent(kAgencyAccent).WithAction(kAgencyAction, kAgencyAccent, kAgencyLink);
-  theme.good = kAgencyDeepBlue;
-  theme.good_dot = kAgencyAccent;
-  return theme;
-}
+// The colours of the in-game overlays.
+struct OverlayTheme {
+  ImVec4 bg = ImVec4(0.027f, 0.039f, 0.086f, 1.0f);
+  ImVec4 panel = ImVec4(0.055f, 0.082f, 0.165f, 1.0f);
+  ImVec4 frame = ImVec4(0.090f, 0.129f, 0.247f, 1.0f);
+  ImVec4 frame_hot = ImVec4(0.125f, 0.176f, 0.325f, 1.0f);
+  ImVec4 frame_active = ImVec4(0.153f, 0.212f, 0.384f, 1.0f);
+  ImVec4 popup = ImVec4(0.075f, 0.110f, 0.212f, 0.99f);
+  ImVec4 accent = kAgencyAccent;
+  ImVec4 accent_hot = Mix(kAgencyAccent, ImVec4(1, 1, 1, 1), 0.18f);
+  ImVec4 action = kAgencyAction;
+  ImVec4 action_hot = Mix(kAgencyAction, ImVec4(1, 1, 1, 1), 0.10f);
+  ImVec4 action_active = Mix(kAgencyAction, ImVec4(0, 0, 0, 1), 0.22f);
+  ImVec4 link = kAgencyLink;
+  ImVec4 text = ImVec4(0.95f, 0.97f, 1.0f, 1.0f);
+  ImVec4 dim = ImVec4(0.580f, 0.659f, 0.800f, 1.0f);
+  ImVec4 border_row = ImVec4(46.0f / 255.0f, 59.0f / 255.0f, 84.0f / 255.0f, 1.0f);
+  ImVec4 border_panel = ImVec4(58.0f / 255.0f, 74.0f / 255.0f, 102.0f / 255.0f, 1.0f);
+
+  static ImVec4 Mix(const ImVec4& a, const ImVec4& b, float t) {
+    return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t);
+  }
+};
 
 namespace overlay_theme_detail {
 
@@ -33,7 +49,7 @@ inline rex::ui::Color C(const ImVec4& v) { return C(v, v.w); }
 // The SDK style the in-game overlays draw with, in the launcher's colours. The SDK applies a changed palette to ImGui
 // on its next frame; the launcher saves and restores ImGui's style around its own theme, so neither leaks into the
 // other. Success, warning, error and the gamerscore gold keep their meaning.
-inline rex::ui::Style CrackdownOverlayStyle(rex::ui::Style style, const trg::Theme& t = CrackdownTheme()) {
+inline rex::ui::Style CrackdownOverlayStyle(rex::ui::Style style, const OverlayTheme& t = {}) {
   using overlay_theme_detail::C;
   rex::ui::Palette& p = style.palette;
   p.accent = C(t.action);

@@ -23,7 +23,7 @@
 #include "online/identity.h"
 #include "online/instance.h"
 #include "online/local_addresses.h"
-#include "launcher_l10n.h"
+#include "l10n.h"
 #include "notice_overlay.h"
 #include "online_log.h"
 #include "online_refusal_text.h"

@@ -119,7 +119,7 @@ std::string FileIdentity(const std::optional<fs::path>& path) {
   }
   const uintmax_t size = fs::file_size(*path, ec);
   const auto time = fs::last_write_time(*path, ec).time_since_epoch().count();
-  return ec ? "unreadable" : std::to_string(size) + ":" + std::to_string(time);
+  return ec ? "unreadable" : std::to_string(size) + ":" + std::to_string(static_cast<long long>(time));
 }
 
 // What a built folder depends on: the generator, the catalogs and each source file's size and write time. Sources are

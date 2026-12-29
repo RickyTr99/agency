@@ -46,6 +46,11 @@ void SwapPacket(PPCContext&, uint8_t*, GuestFunction original);
 void SwapCallback(PPCContext&, uint8_t*, GuestFunction original);
 void SwapBuilder(PPCContext&, uint8_t*, GuestFunction original);
 
+void CreateScreenTextures(PPCContext&, uint8_t*, GuestFunction original);
+void CreateDeviceSurfaces(PPCContext&, uint8_t*, GuestFunction original);
+void Clear(PPCContext&, uint8_t*, GuestFunction original);
+void SetShaderGprAllocation(PPCContext&, uint8_t*, GuestFunction original);
+
 void GpuFence(PPCContext&, uint8_t*, GuestFunction original);
 void GpuPoll(PPCContext&, uint8_t*, GuestFunction original);
 
@@ -75,6 +80,7 @@ void DlcDigestCheck(PPCContext&, uint8_t*, GuestFunction original);
 void MusicSliderShown(PPCContext&, uint8_t*, GuestFunction original);
 void VoiceSliderShown(PPCContext&, uint8_t*, GuestFunction original);
 void VehicleAction(PPCContext&, uint8_t*, GuestFunction original);
+void AudioReverb(PPCContext&, uint8_t*, GuestFunction original);
 
 void OrbConstructed(PPCContext&, uint8_t*, GuestFunction original);
 void OrbDestroyed(PPCContext&, uint8_t*, GuestFunction original);

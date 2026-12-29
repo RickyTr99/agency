@@ -46,11 +46,6 @@ bool UsesVulkan();
 // The graphics backend the xenos GPU plugin uses here.
 const char* GraphicsBackendName();
 
-struct UiFontFiles {
-  std::filesystem::path regular, semibold, bold;
-};
-UiFontFiles FindUiFonts();
-
 // Names the application to the Linux desktop; SDL uses it as the Wayland app_id and the X11 WM_CLASS class, so it
 // has to be set before the window is created. A no-op on Windows.
 void SetApplicationId();
@@ -64,20 +59,6 @@ void ShowFatalMessage(const std::string& text);
 
 // False when no window can be created because the session has no usable display; logs why and flushes the log.
 bool GraphicalSessionAvailable();
-
-struct GraphicsFallbackInfo {
-  std::string game_dir;
-  std::string game_files_status;
-  bool game_files_ready = false;
-  std::string error_report;
-};
-
-// Tells the player that graphics could not start. Windows shows a native error dialog; Linux opens an SDL surface
-// fallback with stderr fallback if headless. Returns when the player closes it.
-void RunLauncherWithoutGraphics(const GraphicsFallbackInfo& info);
-
-// True while Shift is held. On Linux SDL only knows the keyboard once a window has focus.
-bool ShiftHeld();
 
 struct MonitorInfo {
   int left = 0, top = 0;                // window system units: pixels, but points on Wayland
@@ -125,9 +106,6 @@ void ApplyWindowPlacement(void* native_handle, const WindowPlacement& placement)
 void SetWindowStartupCloak(void* native_handle, bool cloaked);
 void RequestPreShowStartupCloak(bool enable);
 
-// Windows: restores a relaunched game window if the handoff inherited a minimized state. No-op elsewhere.
-void CompleteLauncherHandoff(void* native_handle);
-
 struct PreShowResult {
   WindowPlacement startup;  // where the window was created
   WindowPlacement applied;
@@ -139,8 +117,5 @@ void InstallPreShowPlacement(const PreShowPlan& plan, const WindowPlacement& sav
 
 // Set once the window has been shown; empty when no window was placed.
 std::optional<PreShowResult> TakePreShowResult();
-
-// Starts a new instance with this run's command line plus `extra_args`.
-bool RelaunchSelf(std::wstring_view extra_args);
 
 }  // namespace crackdown
